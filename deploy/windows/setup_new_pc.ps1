@@ -37,7 +37,9 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $SvcDir = Join-Path $Repo "deploy\windows"
 $Py = Join-Path $Repo ".venv\Scripts\python.exe"
-$Mmm = Join-Path $Repo ".venv\Scripts\mmm.exe"
+# Run the CLI as "python -m mmm.cli" rather than the generated mmm.exe launcher: that launcher is unsigned and
+# Windows App Control / Smart App Control blocks it. The services use the same form.
+function Mmm { & $Py -m mmm.cli @args }
 $Services = @("ShareMarket-Collector", "ShareMarket-Scheduler", "ShareMarket-Web")
 Write-Host "Project folder: $Repo"
 
@@ -98,13 +100,35 @@ if (Test-Path $venv) {
     try { Remove-Item $venv -Recurse -Force -ErrorAction Stop }
     catch { Write-Host "Could not delete the old .venv (a Python window may still be open): $_" -ForegroundColor Red; exit 1 }
 }
+# Prefer the official, digitally signed python.org Python 3.12: App Control may block the unsigned build uv downloads.
+$BasePy = $null
+foreach ($cand in @("$env:ProgramFiles\Python312\python.exe", "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe")) {
+    if (Test-Path $cand) { $BasePy = $cand; break }
+}
+if (-not $BasePy -and (Get-Command py -ErrorAction SilentlyContinue)) {
+    $p = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
+    if ($p -and (Test-Path $p)) { $BasePy = $p }
+}
+if (-not $BasePy -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    Write-Host "    installing the official Python 3.12 (python.org, signed) with winget..."
+    winget install -e --id Python.Python.3.12 --scope machine --silent --accept-package-agreements --accept-source-agreements | Out-Null
+    if (Test-Path "$env:ProgramFiles\Python312\python.exe") { $BasePy = "$env:ProgramFiles\Python312\python.exe" }
+}
 Push-Location $Repo
-uv venv --python 3.12 .venv
+if ($BasePy) { Ok "using official Python: $BasePy"; uv venv --python $BasePy .venv }
+else { Warn "official Python 3.12 not found; using uv's Python build (App Control may block it)"; uv venv --python 3.12 .venv }
 if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "uv venv failed" -ForegroundColor Red; exit 1 }
 uv pip install -e ".[dev]" --python $Py
 if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "package install failed" -ForegroundColor Red; exit 1 }
 Pop-Location
 Ok "packages installed"
+$probe = (& $Py -c "import mmm; print('python-ok')" | Out-String)
+if ($probe -notmatch "python-ok") {
+    Write-Host "Python in .venv could not run (blocked by Windows App Control?)." -ForegroundColor Red
+    Write-Host "Install the official Python 3.12 from python.org (or: winget install -e --id Python.Python.3.12) and re-run this script." -ForegroundColor Red
+    exit 1
+}
+Ok "Python runs"
 
 # --- 4. .env ---------------------------------------------------------------------------------------------------------------
 Step "Pointing the app at the data folder (.env)"
@@ -195,15 +219,16 @@ if ($up) {
 
 Step "Health summary"
 Get-Service ShareMarket-* | Format-Table -AutoSize Status, Name, DisplayName
-$auth = (& $Mmm auth status | Out-String)
+$auth = (Mmm auth status | Out-String)
 Write-Host $auth
 if ($auth -notmatch "api_key_configured\W+True") {
     Warn "Kite API key/secret are not on this PC (Windows Credential Manager does not move between PCs)."
     Write-Host "    Enter them now (from the Kite developer console):" -ForegroundColor Yellow
-    & $Mmm auth set-keys
+    Mmm auth set-keys
 }
-& $Mmm data inventory
+Mmm data inventory
 
 Write-Host ""
 Write-Host "Done. Open http://localhost:$Port" -ForegroundColor Green
-Write-Host "Every trading morning before 09:00:  $Mmm auth login" -ForegroundColor Green
+Write-Host "Every trading morning before 09:00:  $Repo\mmm.cmd auth login" -ForegroundColor Green
+Write-Host "(mmm.cmd runs '.venv\Scripts\python.exe -m mmm.cli'; use that form if mmm.exe is blocked)" -ForegroundColor Green
