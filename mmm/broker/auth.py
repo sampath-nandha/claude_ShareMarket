@@ -96,12 +96,22 @@ class TokenStore:
 
     # --- public API --------------------------------------------------------------------------------
     def api_key(self) -> str:
-        return self._get("api_key") or self._read_session().get("api_key", "") or get_secrets().kite_api_key
+        return (self._get("api_key") or self._read_session().get("api_key", "") or get_secrets().kite_api_key or "").strip()
 
     def api_secret(self) -> str:
-        return self._get("api_secret") or get_secrets().kite_api_secret
+        return (self._get("api_secret") or get_secrets().kite_api_secret or "").strip()
+
+    def key_sources(self) -> dict[str, str]:
+        """Where the key and secret are read from (never the values): helps when a PC move leaves a stale copy."""
+        key = "credential_manager" if self._get("api_key") else "session_file" if self._read_session().get("api_key") else \
+            ".env" if get_secrets().kite_api_key else "missing"
+        secret = "credential_manager" if self._get("api_secret") else ".env" if get_secrets().kite_api_secret else "missing"
+        return {"api_key": key, "api_secret": secret}
 
     def set_keys(self, api_key: str, api_secret: str) -> None:
+        api_key, api_secret = api_key.strip(), api_secret.strip()
+        if not api_key or not api_secret:
+            raise ValueError("API key and secret must both be non-empty")
         self._set("api_key", api_key)
         self._set("api_secret", api_secret)
         self._write_session(api_key=api_key)
@@ -196,7 +206,17 @@ def exchange_request_token(request_token: str) -> str:
     store = TokenStore()
     kite = _make_kite(store.api_key())
     ro = ReadOnlyKite(kite)
-    data = ro.generate_session(request_token, api_secret=store.api_secret())
+    try:
+        data = ro.generate_session(request_token, api_secret=store.api_secret())
+    except Exception as exc:
+        if "checksum" in str(exc).lower():
+            src = store.key_sources()
+            raise RuntimeError(
+                "Kite rejected the login: the stored API secret does not match the API key "
+                f"(key read from {src['api_key']}, secret from {src['api_secret']}). "
+                "Re-enter both from the Kite developer console with `mmm auth set-keys`, then log in again."
+            ) from None
+        raise
     token = data["access_token"]
     store.set_access_token(token)
     log.info("kite_session_created", user_id=data.get("user_id"), at=datetime.now(tz=IST).isoformat())
@@ -217,7 +237,9 @@ def get_client() -> ReadOnlyKite:
 def auth_status() -> dict[str, str | bool | None]:
     store = TokenStore()
     return {
-        "api_key_configured": bool(store.api_key()),
+        "api_key_configured": bool(store.api_key()) and bool(store.api_secret()),
+        "api_secret_configured": bool(store.api_secret()),
+        **{f"{k}_source": v for k, v in store.key_sources().items()},
         "token_valid_today": store.access_token() is not None,
         "token_issued_on": store.token_issued_on(),
     }
