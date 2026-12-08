@@ -138,3 +138,20 @@ def test_run_verify_includes_extra_instruments(master, cfg, tmp_path, monkeypatc
     assert full["checked"] > core["checked"] + 100 and full["empty"] == full["checked"]          # nothing stored yet
     assert any("Options" in line for line in out)
     settings.get_secrets.cache_clear()
+
+
+def test_nifty_members_prefer_nse_list(master, cfg, monkeypatch):
+    monkeypatch.setattr(cfg.universe, "constituents", ["RELIANCE", "HDFCBANK", "OLDNAME"])
+    # no NSE file yet: the configured list, with the stale symbol reported as missing
+    a = I.build_universe(master, 26000, TODAY, index_members={})
+    assert a.constituents_source == "config" and a.missing_constituents == ["OLDNAME"] and a.constituent_target == 3
+    # NSE's list (50 names) wins: PNB is now a member, OLDNAME is gone
+    nse50 = ["RELIANCE", "HDFCBANK", "PNB"] + [f"X{i}" for i in range(47)]
+    b = I.build_universe(master, 26000, TODAY, with_extra=True, spots={"BANKNIFTY": 59000},
+                         index_members={"NIFTY 50": nse50, "NIFTY BANK": ["HDFCBANK", "PNB"]})
+    assert b.constituents_source == "nse" and b.constituent_target == 50
+    assert set(b.constituents["tradingsymbol"]) == {"RELIANCE", "HDFCBANK", "PNB"}
+    assert "PNB" not in set(b.extra.cash["tradingsymbol"])          # already in the core, not captured twice
+    # a truncated download is ignored
+    c = I.build_universe(master, 26000, TODAY, index_members={"NIFTY 50": ["RELIANCE"]})
+    assert c.constituents_source == "config"

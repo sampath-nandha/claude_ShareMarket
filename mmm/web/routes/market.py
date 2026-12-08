@@ -14,6 +14,7 @@ from mmm.analytics.levels import levels_frame
 from mmm.analytics.opening import load_preopen
 from mmm.analytics.pivots import floor_pivots
 from mmm.analytics.structure import candle_anatomy, classify_structure, pivot_swings, swings_frame
+from mmm.data.instruments import current_nifty_members
 from mmm.settings import get_config
 from mmm.timeutil import is_market_open, now_ist
 from mmm.web.data import (
@@ -370,4 +371,4 @@ def breadth():
     br = compute_breadth(b.constituents, b.universe_size)
     t = br.table.copy() if br.table is not None else pd.DataFrame()
     return clean({"available": True, "summary": {k: v for k, v in br.__dict__.items() if k != "table"},
-                  "table": records(t.sort_values("ret_pct")) if not t.empty else [], "universe": get_config().universe.constituents})
+                  "table": records(t.sort_values("ret_pct")) if not t.empty else [], "universe": current_nifty_members()})

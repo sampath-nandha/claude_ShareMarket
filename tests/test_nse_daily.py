@@ -123,3 +123,16 @@ def test_trading_days_back_skips_weekends():
     got = nse.trading_days_back(3, date(2026, 12, 8))
     assert got == [date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8)]
     assert nse.next_trading_day(date(2026, 12, 4)) == date(2026, 12, 7)
+
+
+def test_fii_dii_unavailable_days_not_repeated_and_status_lines(env):
+    now = datetime(2026, 12, 8, 19, 0, tzinfo=IST)
+    days = [date(2026, 12, 4), date(2026, 12, 7)]
+    first = nse.run(days=days, datasets=["fii_dii"], fetch=FakeNSE({}), state=env, now=now)
+    again = nse.run(days=days, datasets=["fii_dii"], fetch=FakeNSE({}), state=env, now=now)
+    assert any(r.status == "UNAVAILABLE" for r in first)
+    assert not any(r.status == "UNAVAILABLE" for r in again)
+    st = nse.status(state=env)
+    assert all(v != "UNAVAILABLE" for v in st["fii_dii"]["not_ok"].values())
+    line = next(x for x in nse.status_lines(st) if x.startswith("fii_dii"))
+    assert "last OK" in line

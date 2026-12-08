@@ -125,7 +125,7 @@ def _load_bundle(days: int) -> Bundle:
                 cons = pd.DataFrame([quotes[t] for t in uni.constituents["instrument_token"].astype(int) if t in quotes]) if not uni.constituents.empty else pd.DataFrame()
                 vix_tok = int(uni.vix["instrument_token"]) if uni.vix is not None else None
                 vq = quotes.get(vix_tok) if vix_tok else None
-                return Bundle(False, as_of, spot, bars, chain, uni.expiries, fut_q, cons, len(cfg.universe.constituents),
+                return Bundle(False, as_of, spot, bars, chain, uni.expiries, fut_q, cons, uni.constituent_target,
                               float(vq["last_price"]) if vq and vq.get("last_price") else None, notes, fut_bars, fut_sym,
                               token, vix_tok, _token_map(uni))
     bars = demo.demo_minute_bars(days=days)

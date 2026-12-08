@@ -160,9 +160,10 @@ def load(dataset: str, d: date | None = None) -> pd.DataFrame:
     return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files else pd.DataFrame()
 
 
-def _members_file(index: str) -> Path:
+def _members_file(index: str, create: bool = True) -> Path:
     d = paths.data_dir() / "nse_index_members"
-    d.mkdir(parents=True, exist_ok=True)
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
     return d / f"{index.replace(' ', '_')}.parquet"
 
 
@@ -170,7 +171,7 @@ def load_index_members() -> dict[str, list[str]]:
     """Latest stored member list per NSE index (empty until the first download)."""
     out: dict[str, list[str]] = {}
     for idx in set(get_config().nse.indices) | set(get_config().capture.nse_index_members):
-        f = _members_file(idx)
+        f = _members_file(idx, create=False)
         if f.exists():
             out[idx] = pd.read_parquet(f)["symbol"].astype(str).tolist()
     return out
@@ -335,7 +336,7 @@ def run(days: list[date] | None = None, datasets: list[str] | None = None, force
         got = r.day if r.status == "OK" else None
         led = _ledger(state)
         for d in days:
-            if d != got and d < now.date() and led.get("fii_dii", {}).get(d.isoformat(), {}).get("status") != "OK":
+            if d != got and d < now.date() and led.get("fii_dii", {}).get(d.isoformat(), {}).get("status") not in ("OK", "UNAVAILABLE"):
                 u = Result("fii_dii", d, "UNAVAILABLE", note="NSE serves FII/DII for the latest day only")
                 _record(state, u)
                 results.append(u)
@@ -370,8 +371,24 @@ def status(state=None, days: int | None = None) -> dict[str, Any]:
         if ds == "index_members":
             recent = {k: v for k, v in recent.items() if k == window[-1]} if window else {}
         out[ds] = {"last_ok": ok[-1] if ok else None,
-                   "not_ok": {k: v for k, v in recent.items() if v != "OK"},
+                   "not_ok": {k: v for k, v in recent.items() if v not in ("OK", "UNAVAILABLE")},
+                   "unavailable": sum(v == "UNAVAILABLE" for v in recent.values()),
                    "last_error": next((v["note"] for k, v in sorted(rows.items(), reverse=True) if v.get("status") == "ERROR"), None)}
+    return out
+
+
+def status_lines(st: dict[str, Any]) -> list[str]:
+    """One readable line per dataset from `status()`."""
+    out = []
+    for ds, x in st.items():
+        gaps = x["not_ok"]
+        line = f"{ds:15s} last OK {x['last_ok'] or 'never':10s}  "
+        line += ("recent days complete" if not gaps else "missing: " + ", ".join(f"{d} ({v})" for d, v in sorted(gaps.items())))
+        if x.get("unavailable"):
+            line += f"  [{x['unavailable']} older day(s) not offered by NSE]"
+        if x["last_error"] and gaps:
+            line += f"  last error: {x['last_error']}"
+        out.append(line)
     return out
 
 

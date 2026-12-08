@@ -134,6 +134,14 @@ class Universe:
     expiries: list[date]
     atm_strike: float | None
     extra: ExtraUniverse | None = None
+    constituent_symbols: list[str] = field(default_factory=list)   # the target NIFTY 50 list (NSE file, else config)
+    constituents_source: str = "config"                            # "nse" when taken from NSE's published member list
+    missing_constituents: list[str] = field(default_factory=list)  # target symbols not in Kite's instrument master
+
+    @property
+    def constituent_target(self) -> int:
+        """How many NIFTY 50 members breadth should expect (the list size, not just what Kite matched)."""
+        return len(self.constituent_symbols) or len(self.constituents)
 
     def tokens_by_priority(self) -> list[tuple[int, list[int]]]:
         """[(priority, tokens)] - P1 index/fut, P2 near-ATM options, P3 constituents, P4 wide chain."""
@@ -186,6 +194,32 @@ class Universe:
         return out
 
 
+def nifty_members(index_members: dict[str, list[str]] | None) -> tuple[list[str], str]:
+    """NIFTY 50 member symbols and where they came from.
+
+    NSE's published list (downloaded with the daily NSE files) follows index changes, renames and demergers; the
+    configured list is the fallback until that file exists. A list shorter than 40 names is treated as a bad download.
+    """
+    published = [s.strip() for s in (index_members or {}).get("NIFTY 50", []) if str(s).strip()]
+    if len(set(published)) >= 40:
+        return sorted(set(published)), "nse"
+    return list(get_config().universe.constituents), "config"
+
+
+def _stored_members() -> dict[str, list[str]]:
+    try:
+        from mmm.data.nse import load_index_members
+        return load_index_members()
+    except Exception as exc:  # noqa: BLE001 - never let a damaged file stop the universe from being built
+        log.warning("index_members_unreadable", error=str(exc))
+        return {}
+
+
+def current_nifty_members() -> list[str]:
+    """The NIFTY 50 list in force now: the latest NSE file, else the configured list."""
+    return nifty_members(_stored_members())[0]
+
+
 def round_to_step(x: float, step: int) -> float:
     return round(x / step) * step
 
@@ -224,15 +258,19 @@ def build_universe(inst: pd.DataFrame, spot: float | None, today: date | None = 
         opts = opts[(opts["strike"] >= atm - width) & (opts["strike"] <= atm + width)]
     opts = opts.sort_values(["expiry", "strike", "instrument_type"])
 
-    cons = nse[(nse["tradingsymbol"].isin(cfg.constituents)) & (nse["instrument_type"] == "EQ")]
-    missing = sorted(set(cfg.constituents) - set(cons["tradingsymbol"]))
+    if index_members is None:
+        index_members = _stored_members()
+    members, source = nifty_members(index_members)
+    cons = nse[(nse["tradingsymbol"].isin(members)) & (nse["instrument_type"] == "EQ")]
+    missing = sorted(set(members) - set(cons["tradingsymbol"]))
     if missing:
-        log.warning("constituents_missing_from_master", symbols=missing)
+        log.warning("constituents_missing_from_master", symbols=missing, source=source)
 
-    extra = build_extra_universe(inst, spots or {}, today, index_members=index_members) if with_extra else None
+    extra = (build_extra_universe(inst, spots or {}, today, index_members=index_members, exclude=set(members))
+             if with_extra else None)
     return Universe(
         index=index_row, vix=vix_row, futures=futs, options=opts, constituents=cons, expiries=expiries, atm_strike=atm,
-        extra=extra,
+        extra=extra, constituent_symbols=members, constituents_source=source, missing_constituents=missing,
     )
 
 
@@ -257,8 +295,12 @@ def _monthly(expiries: list[date]) -> list[date]:
 
 
 def build_extra_universe(inst: pd.DataFrame, spots: dict[str, float], today: date | None = None, *,
-                         index_members: dict[str, list[str]] | None = None) -> ExtraUniverse:
-    """Spot, futures and option strikes for every `capture` underlying, plus the cash-only names."""
+                         index_members: dict[str, list[str]] | None = None,
+                         exclude: set[str] | None = None) -> ExtraUniverse:
+    """Spot, futures and option strikes for every `capture` underlying, plus the cash-only names.
+
+    `exclude` is the NIFTY constituent list already captured in the core (defaults to the configured list).
+    """
     gcfg = get_config()
     cfg = gcfg.capture
     today = today or now_ist().date()
@@ -296,7 +338,7 @@ def build_extra_universe(inst: pd.DataFrame, spots: dict[str, float], today: dat
     for idx in cfg.nse_index_members:
         names.update((index_members or {}).get(idx, []))
     names -= {u.spot for u in cfg.all_underlyings()}
-    names -= set(gcfg.universe.constituents)
+    names -= exclude if exclude is not None else set(gcfg.universe.constituents)
     cash = nse[nse["tradingsymbol"].isin(names) & (nse["instrument_type"] == "EQ")]
     return ExtraUniverse(sets, cash.reset_index(drop=True))
 

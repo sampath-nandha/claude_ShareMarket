@@ -71,6 +71,11 @@ def instruments() -> None:
     typer.echo(f"Instrument master: {len(df):,} rows saved\n")
     typer.echo(f"  {'NIFTY':12s} price={spot} futures={len(uni.futures)} options={len(uni.options)} expiries={[str(e) for e in uni.expiries]}"
                f"  + VIX {'yes' if uni.vix is not None else 'MISSING'}, {len(uni.constituents)} constituents")
+    src = "NSE's published NIFTY 50 list" if uni.constituents_source == "nse" else "the configured list (NSE list not downloaded yet)"
+    typer.echo(f"  {'':12s} constituents from {src}: {len(uni.constituents)} of {len(uni.constituent_symbols)} found")
+    if uni.missing_constituents:
+        typer.echo(f"  !! not in Kite's instrument master: {', '.join(uni.missing_constituents)}"
+                   + ("" if uni.constituents_source == "nse" else "  (run `mmm data nse-daily --dataset index_members` to refresh the list)"))
     if uni.index is None:
         typer.echo("  !! NIFTY 50 index not found in the instrument master")
     if uni.extra is not None:
@@ -246,9 +251,8 @@ def nse_daily(day: str = typer.Option("", "--date", help="One trading day, YYYY-
     from mmm.timeutil import now_ist
 
     if show_status:
-        for ds, st in nse.status().items():
-            typer.echo(f"{ds:15s} last OK: {st['last_ok'] or '-':10s} not OK: {st['not_ok'] or 'none'}"
-                       + (f"  last error: {st['last_error']}" if st["last_error"] else ""))
+        for line in nse.status_lines(nse.status()):
+            typer.echo(line)
         return
     sel = [x.strip() for x in dataset.split(",") if x.strip()] or None
     if day:
@@ -258,13 +262,14 @@ def nse_daily(day: str = typer.Option("", "--date", help="One trading day, YYYY-
     else:
         targets = None
     res = nse.run(days=targets, datasets=sel, force=force)
+    typer.echo("Fetched in this run:" if res else "Fetched in this run: nothing (every recent day was already downloaded; --force fetches again)")
     for line in nse.summary_lines(res):
-        typer.echo(line)
-    if not res:
-        typer.echo("Nothing to do: every recent day is already downloaded (use --force to fetch again).")
+        typer.echo("  " + line)
     errs = [r for r in res if r.status == "ERROR"]
-    typer.echo(f"\n{sum(r.status == 'OK' for r in res)} OK, {sum(r.status == 'NOT_PUBLISHED' for r in res)} not published yet, "
-               f"{len(errs)} errors.")
+    typer.echo(f"  -> {sum(r.status == 'OK' for r in res)} OK, {sum(r.status == 'NOT_PUBLISHED' for r in res)} not published yet, "
+               f"{len(errs)} errors\n\nStored so far:")
+    for line in nse.status_lines(nse.status()):
+        typer.echo("  " + line)
     if errs:
         raise typer.Exit(1)
 

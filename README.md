@@ -120,6 +120,8 @@ last 10 trading days), and by hand:
 ```
 
 or the **Download NSE data now** button on the Health page. NSE serves FII/DII for the latest day only.
+The NIFTY 50 member list from these files also sets which constituents the collector captures and breadth counts, so
+index changes and renames are picked up the next morning; until the first download the list in `settings.yaml` is used.
 
 **Reliability jobs**: 16:00 candle top-up is followed by an automatic gap check and repair of everything captured;
 09:05 alert when there is no Kite login; collector, disk, repair and NSE alerts are de-duplicated and listed on the
