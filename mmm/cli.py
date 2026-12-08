@@ -68,11 +68,15 @@ def instruments() -> None:
     from mmm.data.nse import load_index_members
 
     uni = build_universe(df, spot, with_extra=True, spots=fetch_spots(client), index_members=load_index_members())
-    typer.echo(f"rows={len(df)} spot={spot} futures={len(uni.futures)} options={len(uni.options)} constituents={len(uni.constituents)} expiries={uni.expiries}")
+    typer.echo(f"Instrument master: {len(df):,} rows saved\n")
+    typer.echo(f"  {'NIFTY':12s} price={spot} futures={len(uni.futures)} options={len(uni.options)} expiries={[str(e) for e in uni.expiries]}"
+               f"  + VIX {'yes' if uni.vix is not None else 'MISSING'}, {len(uni.constituents)} constituents")
+    if uni.index is None:
+        typer.echo("  !! NIFTY 50 index not found in the instrument master")
     if uni.extra is not None:
         for u in uni.extra.sets:
             typer.echo(f"  {u.name:12s} price={u.ref_price} futures={len(u.futures)} options={len(u.options)} expiries={[str(e) for e in u.expiries]}")
-        typer.echo(f"  cash-only names: {len(uni.extra.cash)}  | total live instruments: {len(uni.all_tokens())}")
+        typer.echo(f"  cash-only names: {len(uni.extra.cash)}\n\nTotal live instruments: {len(uni.all_tokens())}")
 
 
 @data_app.command("backfill")
