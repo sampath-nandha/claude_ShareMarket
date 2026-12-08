@@ -80,6 +80,21 @@ def incremental_update(client, token: int, interval: str, lookback_days_if_empty
     return backfill(client, token, interval, start)
 
 
+def ensure_history(client, token: int, interval: str, start: date, archive_raw: bool = False) -> int:
+    """Make the archive reach back to `start` and forward to now, fetching only what is missing.
+
+    Safe to re-run and to interrupt: an empty archive is filled from `start`; an archive that starts later than
+    `start` gets the older part; the newest part is topped up from the last stored candle."""
+    first, last, n = parquet_store.candle_coverage(interval, token)
+    if not n or first is None or last is None:
+        return backfill(client, token, interval, start, archive_raw=archive_raw)
+    total = 0
+    if first.date() > start + timedelta(days=7):
+        total += backfill(client, token, interval, start, first.date(), archive_raw=archive_raw)
+    total += backfill(client, token, interval, last.date() - timedelta(days=1), archive_raw=archive_raw)
+    return total
+
+
 def backfill_options(client, option_rows, interval: str = "minute", days: int = 60, progress=None) -> dict[str, int]:
     """Backfill candles (with OI) for currently active option contracts.
 

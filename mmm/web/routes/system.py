@@ -96,7 +96,7 @@ def health():
                 f, last, n = parquet_store.candle_coverage(iv, tok)
                 cov.append({"interval": iv, "first": f, "last": last, "rows": n})
     parts = {}
-    for kind in ("ticks", "depth", "option_chain"):
+    for kind in ("ticks", "depth", "option_chain", "option_chain_x"):
         ds = parquet_store.available_dates(kind)
         parts[kind] = {"count": len(ds), "first": ds[0] if ds else None, "last": ds[-1] if ds else None}
     b = bundle()
@@ -113,7 +113,67 @@ def health():
         "registry": [{"endpoint": e.name, "method": e.method, "path": e.path, "rate_limit": e.rate_limit, "availability": e.availability,
                       "consumers": ", ".join(e.consumers)} for e in REGISTRY.values()],
         "derived_fields": [{"field": k, "definition": v} for k, v in DERIVED_FIELDS.items()],
-        "tickbus": "ZeroMQ " + __import__("mmm.data.tickbus", fromlist=["ADDRESS"]).ADDRESS})
+        "tickbus": "ZeroMQ " + __import__("mmm.data.tickbus", fromlist=["ADDRESS"]).ADDRESS,
+        "alerts": list(reversed((db.get_kv("alerts", []) or [])[-20:])), "last_repair": db.get_kv("last_repair"),
+        "capture": _capture_summary(inst, db), "nse": _nse_status(db), "nse_run": db.get_kv("nse_run_status")})
+
+
+def _capture_summary(inst: pd.DataFrame, db) -> list[dict]:
+    """What the collector captures beside NIFTY: one row per added underlying, plus the cash-only names."""
+    if inst.empty:
+        return []
+    from mmm.data.instruments import build_extra_universe
+    from mmm.data.nse import load_index_members
+
+    try:
+        ex = build_extra_universe(inst, db.get_kv("spots") or {}, index_members=load_index_members())
+    except Exception as exc:  # noqa: BLE001 - informational only
+        return [{"underlying": "error", "note": str(exc)}]
+    rows = [{"underlying": u.name, "kind": u.kind, "price": u.ref_price, "futures": len(u.futures), "options": len(u.options),
+             "expiries": ", ".join(str(e) for e in u.expiries)} for u in ex.sets]
+    if not ex.cash.empty:
+        rows.append({"underlying": "cash-only", "kind": "stock", "price": None, "futures": 0, "options": 0,
+                     "expiries": ", ".join(ex.cash["tradingsymbol"].astype(str).tolist())})
+    return rows
+
+
+def _nse_status(db) -> list[dict]:
+    from mmm.data import nse
+
+    try:
+        st = nse.status(db)
+    except Exception as exc:  # noqa: BLE001
+        return [{"dataset": "error", "last_ok": None, "missing": str(exc)}]
+    return [{"dataset": k, "last_ok": v["last_ok"], "not_ok": ", ".join(f"{d} {s}" for d, s in v["not_ok"].items()) or "none",
+             "last_error": v["last_error"]} for k, v in st.items()]
+
+
+_nse_lock = __import__("threading").Lock()
+
+
+@router.post("/nse/run")
+def nse_run():
+    """Run the NSE daily download now in the background (catch-up of recent days); the Health page shows the result."""
+    import threading
+
+    from mmm.data import nse
+
+    if not _nse_lock.acquire(blocking=False):
+        return {"started": False, "note": "already running"}
+    db = state_db()
+    db.set_kv("nse_run_status", {"state": "RUNNING", "started": now_ist().isoformat()})
+
+    def _run():
+        try:
+            res = nse.run(state=db)
+            db.set_kv("nse_run_status", {"state": "DONE", "finished": now_ist().isoformat(), "results": nse.to_json(res)[-40:]})
+        except Exception as exc:  # noqa: BLE001
+            db.set_kv("nse_run_status", {"state": "ERROR", "error": str(exc)})
+        finally:
+            _nse_lock.release()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"started": True}
 
 
 @router.get("/coverage/detail")

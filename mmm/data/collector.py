@@ -49,6 +49,11 @@ class Collector:
         self._n_ticks = 0
         self._last_tick_at: datetime | None = None
         self._tokens = universe.all_tokens()[:MAX_PER_CONNECTION]
+        self._core = universe.core_tokens()
+        from mmm.settings import get_config
+
+        self._depth_every = float(get_config().capture.depth_every_s)
+        self._last_depth: dict[int, float] = {}
         if len(universe.all_tokens()) > MAX_PER_CONNECTION:
             log.warning("universe_truncated_to_connection_limit", requested=len(universe.all_tokens()), kept=MAX_PER_CONNECTION)
 
@@ -112,7 +117,7 @@ class Collector:
                 if len(pub_buf) >= 200 or self.q.empty():
                     pub.publish(pub_buf)
                     pub_buf = []
-                if t.get("depth"):
+                if t.get("depth") and self._want_depth(row["instrument_token"]):
                     depth_buf.extend(depth_rows(t, recv))
                 bar = self.agg.on_tick(row)
                 if bar:
@@ -127,6 +132,18 @@ class Collector:
         self._flush(tick_buf, depth_buf, candle_buf, quotes)
         pub.publish(pub_buf)
         pub.close()
+
+    def _want_depth(self, token: int, now: float | None = None) -> bool:
+        """5-level depth on every tick for the NIFTY core; sampled every `capture.depth_every_s` for added instruments
+        (each tick row still carries best bid/ask with quantities and total buy/sell quantity)."""
+        if token in self._core or self._depth_every <= 0:
+            return True
+        now = time.monotonic() if now is None else now
+        last = self._last_depth.get(token)
+        if last is not None and now - last < self._depth_every:
+            return False
+        self._last_depth[token] = now
+        return True
 
     def _flush(self, ticks: list, depth: list, candles: list, quotes: dict[int, dict[str, Any]]) -> None:
         today = now_ist().date()
@@ -217,6 +234,22 @@ class Collector:
         self.state.heartbeat("collector", "STOPPED", ticks_total=self._n_ticks)
 
 
+def _current_spots(state: StateDB) -> dict[str, float]:
+    """Prices for choosing the added underlyings' strikes: live LTP, else the last chain-snapshot values."""
+    spots = dict(state.get_kv("spots") or {})
+    try:
+        from mmm.broker.auth import get_client
+        from mmm.data.instruments import fetch_spots
+
+        live = fetch_spots(get_client())
+        if live:
+            spots.update(live)
+            state.set_kv("spots", spots)
+    except Exception as exc:  # noqa: BLE001 - fall back to stored prices
+        log.warning("spots_unavailable", error=str(exc))
+    return spots
+
+
 def run_collector(spot_hint: float | None = None) -> None:
     """Service entry point: a supervisor loop that only collects inside the configured window on trading days.
 
@@ -273,9 +306,15 @@ def run_collector(spot_hint: float | None = None) -> None:
                         time.sleep(60)
                         continue
             spot = spot_hint or state.get_kv("spot")
-            uni = build_universe(inst, spot)
+            spots = _current_spots(state)
+            from mmm.data.nse import load_index_members
+
+            uni = build_universe(inst, spot, with_extra=True, spots=spots, index_members=load_index_members())
+            ex = uni.extra
             log.info("universe", futures=len(uni.futures), options=len(uni.options), constituents=len(uni.constituents),
-                     expiries=[str(e) for e in uni.expiries], atm=uni.atm_strike)
+                     expiries=[str(e) for e in uni.expiries], atm=uni.atm_strike,
+                     extra_underlyings=len(ex.sets) if ex else 0, extra_options=len(ex.option_rows()) if ex else 0,
+                     extra_cash=len(ex.cash) if ex else 0, tokens=len(uni.all_tokens()))
             Collector(uni, state).run(store.api_key(), token, until=stop)
             time.sleep(30)  # brief pause before re-evaluating (reconnect / window end)
         except KeyboardInterrupt:

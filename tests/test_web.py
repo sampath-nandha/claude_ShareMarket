@@ -171,3 +171,21 @@ def test_paper_pause_and_backtest(client):
         time.sleep(2)
     d = client.get("/api/paper").json()
     assert d["backtest_status"]["state"] == "DONE" and d["backtest"]["demo"] is True and "direction" in d["backtest"]
+
+
+def test_health_shows_capture_alerts_and_nse_run(client, monkeypatch):
+    from datetime import date
+
+    from mmm.data import nse
+
+    monkeypatch.setattr(nse, "run", lambda state=None, **k: [nse.Result("delivery", date(2026, 12, 7), "OK", rows=5)])
+    assert client.post("/api/nse/run").json()["started"] is True
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        st = client.get("/api/health").json()["nse_run"]
+        if st and st["state"] != "RUNNING":
+            break
+        time.sleep(0.2)
+    h = client.get("/api/health").json()
+    assert h["nse_run"]["state"] == "DONE" and h["nse_run"]["results"][0]["status"] == "OK"
+    assert "alerts" in h and "capture" in h and isinstance(h["nse"], list) and "option_chain_x" in h["partitions"]

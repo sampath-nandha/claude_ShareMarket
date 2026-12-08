@@ -45,6 +45,50 @@ class UniverseCfg(BaseModel):
     constituents: list[str] = Field(default_factory=list)
 
 
+class UnderlyingCfg(BaseModel):
+    """An extra F&O underlying captured beside NIFTY (an index such as BANKNIFTY, or a stock)."""
+
+    name: str                                   # `name` of its contracts in the NFO instrument master, e.g. BANKNIFTY
+    spot_symbol: str = ""                       # NSE tradingsymbol of the index/stock; defaults to `name`
+    kind: str = "index"                         # index | stock
+    futures_contracts: int = 2
+    strikes_each_side: list[int] = Field(default_factory=lambda: [12, 12])   # listed strikes each side of ATM, per expiry
+    monthly_only: bool = False                  # keep only the last expiry of each month
+
+    @property
+    def spot(self) -> str:
+        return self.spot_symbol or self.name
+
+
+class CaptureCfg(BaseModel):
+    """Instruments captured in addition to the NIFTY core (see `universe`)."""
+
+    underlyings: list[UnderlyingCfg] = Field(default_factory=list)
+    stocks: list[str] = Field(default_factory=list)                         # F&O stocks: cash + futures + options
+    stock_futures_contracts: int = 2
+    stock_strikes_each_side: list[int] = Field(default_factory=lambda: [8, 4])   # current month, next month
+    extra_cash: list[str] = Field(default_factory=list)                     # cash-market only (breadth)
+    nse_index_members: list[str] = Field(default_factory=list)              # add every member of these NSE indices (cash)
+    depth_every_s: float = 10.0                 # 5-level depth sampling for added instruments; NIFTY core keeps every tick
+
+    def all_underlyings(self) -> list[UnderlyingCfg]:
+        out = list(self.underlyings)
+        out += [UnderlyingCfg(name=s, kind="stock", futures_contracts=self.stock_futures_contracts,
+                              strikes_each_side=list(self.stock_strikes_each_side), monthly_only=True) for s in self.stocks]
+        return out
+
+
+class NseCfg(BaseModel):
+    """Free daily NSE files (not available from Kite). Never blocks trading; failures only raise an alert."""
+
+    enabled: bool = True
+    run_at: str = "18:30"
+    catch_up_days: int = 10                     # trading days looked back for missed downloads
+    datasets: list[str] = Field(default_factory=lambda: ["delivery", "participant_oi", "fo_ban", "fii_dii", "index_members"])
+    indices: list[str] = Field(default_factory=lambda: ["NIFTY 50", "NIFTY BANK"])
+    timeout_s: float = 30.0
+
+
 class SessionCfg(BaseModel):
     timezone: str = "Asia/Kolkata"
     open: str = "09:15"
@@ -59,7 +103,7 @@ class HistoricalCfg(BaseModel):
     max_days_per_request: dict[str, int] = Field(default_factory=dict)
     requests_per_second: float = 3
     backfill_years_index: int = 5
-    backfill_years_stocks: int = 2
+    backfill_years_stocks: int = 5
 
 
 class PricingCfg(BaseModel):
@@ -201,6 +245,8 @@ class PaperCfg(BaseModel):
 
 class AppConfig(BaseModel):
     universe: UniverseCfg = Field(default_factory=UniverseCfg)
+    capture: CaptureCfg = Field(default_factory=CaptureCfg)
+    nse: NseCfg = Field(default_factory=NseCfg)
     paper: PaperCfg = Field(default_factory=PaperCfg)
     patterns: PatternsCfg = Field(default_factory=PatternsCfg)
     data_sources: DataSourcesCfg = Field(default_factory=DataSourcesCfg)

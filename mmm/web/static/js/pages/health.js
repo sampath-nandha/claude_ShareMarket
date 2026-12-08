@@ -18,6 +18,32 @@ export async function mount(root, { live }) {
       ["Live feed", stats.ws?.zmq_live ? "ZeroMQ" : "polling / idle", `${stats.ws?.clients ?? "–"} client(s) · ${d.tickbus}`],
       ["Latency", stats.latency ? `${stats.latency.tickToScreen} ms` : "–", "tick receipt → screen"]]));
     if (d.collector_alert) body.appendChild(note("Collector is not healthy during market hours.", "error"));
+    if (!a.token_valid_today) body.appendChild(note("No Kite login today: live capture and paper trading stay stopped until you run  mmm.cmd auth login", "error"));
+    const al = el("div");
+    body.appendChild(card("Recent alerts", al));
+    if (d.alerts && d.alerts.length) simpleGrid(al, d.alerts.map(x => ({ at: x.at, alert: x.text })), { height: d.alerts.length > 8 ? 260 : undefined });
+    else al.appendChild(el("div", { class: "small" }, "none"));
+    const cap = el("div");
+    const rep = d.last_repair;
+    body.appendChild(card("Captured beside NIFTY (BANKNIFTY, F&O stocks, cash names)", cap,
+      el("div", { class: "small" }, rep ? `Last automatic gap repair ${rep.at}: ${rep.checked} checked, ${rep.ok} OK, ${rep.gaps} with gaps, ${rep.empty} empty, ${num(rep.repaired_rows, 0)} rows fetched`
+        : "Automatic gap repair runs after the 16:00 candle top-up; no run recorded yet.")));
+    if (d.capture && d.capture.length) simpleGrid(cap, d.capture); else cap.appendChild(el("div", { class: "small" }, "No instrument snapshot yet."));
+    const nseBox = el("div");
+    const btn = el("button", { class: "primary" }, "Download NSE data now");
+    const runNote = el("div", { class: "small" });
+    const rs = d.nse_run;
+    if (rs) runNote.textContent = rs.state === "RUNNING" ? `Running since ${rs.started}…` : rs.state === "ERROR" ? `Last manual run failed: ${rs.error}`
+      : `Last manual run ${rs.finished}: ${(rs.results || []).filter(r => r.status === "OK").length} downloaded, ${(rs.results || []).filter(r => r.status === "ERROR").length} errors`;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try { const r = await api("/api/nse/run", { method: "POST" }); runNote.textContent = r.started ? "Started - refreshes in a few seconds." : r.note; }
+      catch (e) { runNote.textContent = e.message; }
+      setTimeout(load, 5000);
+    });
+    body.appendChild(card("NSE daily data (delivery %, participant OI, F&O ban, FII/DII, index members)", nseBox,
+      el("div", { class: "small" }, "Runs at 18:30 and whenever the scheduler starts. If the PC was off, press the button or run  mmm.cmd data nse-daily"), btn, runNote));
+    if (d.nse && d.nse.length) simpleGrid(nseBox, d.nse); else nseBox.appendChild(el("div", { class: "small" }, "Nothing downloaded yet."));
     const hb = el("div");
     body.appendChild(card("Component heartbeats", hb));
     if (d.heartbeats.length) simpleGrid(hb, d.heartbeats); else hb.appendChild(note("No heartbeats yet - the collector/scheduler have not run."));

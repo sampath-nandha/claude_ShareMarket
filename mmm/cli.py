@@ -64,8 +64,15 @@ def instruments() -> None:
         spot = list(q.values())[0]["last_price"]
     except Exception as exc:  # non-fatal: universe falls back to last_price in the master
         typer.echo(f"LTP unavailable: {exc}")
-    uni = build_universe(df, spot)
+    from mmm.data.instruments import fetch_spots
+    from mmm.data.nse import load_index_members
+
+    uni = build_universe(df, spot, with_extra=True, spots=fetch_spots(client), index_members=load_index_members())
     typer.echo(f"rows={len(df)} spot={spot} futures={len(uni.futures)} options={len(uni.options)} constituents={len(uni.constituents)} expiries={uni.expiries}")
+    if uni.extra is not None:
+        for u in uni.extra.sets:
+            typer.echo(f"  {u.name:12s} price={u.ref_price} futures={len(u.futures)} options={len(u.options)} expiries={[str(e) for e in u.expiries]}")
+        typer.echo(f"  cash-only names: {len(uni.extra.cash)}  | total live instruments: {len(uni.all_tokens())}")
 
 
 @data_app.command("backfill")
@@ -101,18 +108,15 @@ def backfill(years: float = typer.Option(3.0, help="Years of history for the ind
 
 @data_app.command("update")
 def update(intervals: str = "minute,5minute,15minute,60minute,day") -> None:
-    """Incremental update from the last stored candle to now for the index, VIX and futures."""
+    """Incremental update from the last stored candle to now: index, VIX, futures, BANKNIFTY and the F&O stocks."""
     from mmm.broker.auth import get_client
     from mmm.data.historical import incremental_update
     from mmm.data.instruments import build_universe, load_instruments
+    from mmm.scheduler import eod_tokens
 
     client = get_client()
-    uni = build_universe(load_instruments(), None)
-    toks = [int(uni.index["instrument_token"])] if uni.index is not None else []
-    if uni.vix is not None:
-        toks.append(int(uni.vix["instrument_token"]))
-    toks += uni.futures["instrument_token"].astype(int).tolist()
-    for tok in toks:
+    uni = build_universe(load_instruments(), None, with_extra=True)
+    for tok in eod_tokens(uni):
         for iv in intervals.split(","):
             typer.echo(f"{tok} {iv}: {incremental_update(client, tok, iv.strip())} rows")
 
@@ -126,9 +130,10 @@ def options_snapshot() -> None:
 
 
 @data_app.command("backfill-options")
-def backfill_options_cmd(days: int = typer.Option(60, help="Days of history per active contract (minute max is 60)"),
-                         interval: str = "minute") -> None:
-    """Backfill candles+OI for the currently active NIFTY option contracts (only possible while they are alive)."""
+def backfill_options_cmd(days: int = typer.Option(60, help="Days of history per active contract"),
+                         interval: str = "minute",
+                         underlying: str = typer.Option("NIFTY", help="NIFTY, BANKNIFTY, a stock (e.g. RELIANCE), STOCKS or ALL")) -> None:
+    """Backfill candles+OI for the currently active option contracts (only possible while they are alive)."""
     from mmm.broker.auth import get_client
     from mmm.data.historical import backfill_options
     from mmm.data.instruments import build_universe, load_instruments
@@ -143,10 +148,121 @@ def backfill_options_cmd(days: int = typer.Option(60, help="Days of history per 
         spot = list(client.ltp([f"{cfg.index_exchange}:{cfg.index_symbol}"]).values())[0]["last_price"]
     except Exception as exc:
         typer.echo(f"LTP unavailable ({exc}); using master last_price")
-    uni = build_universe(inst, spot)
-    typer.echo(f"{len(uni.options)} contracts across {uni.expiries}")
-    res = backfill_options(client, uni.options, interval, days, progress=lambda s, n: typer.echo(f"  {s}: {n}"))
+    from mmm.data.instruments import fetch_spots
+    from mmm.data.nse import load_index_members
+
+    want = underlying.upper()
+    uni = build_universe(inst, spot, with_extra=want != "NIFTY", spots=fetch_spots(client), index_members=load_index_members())
+    frames = []
+    if want in ("NIFTY", "ALL"):
+        frames.append(uni.options)
+    if uni.extra is not None:
+        for u in uni.extra.sets:
+            if want == "ALL" or want == u.name or (want == "STOCKS" and u.kind == "stock"):
+                frames.append(u.options)
+    import pandas as pd
+
+    rows = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame()
+    if rows.empty:
+        raise typer.BadParameter(f"No option contracts selected for {underlying!r}")
+    typer.echo(f"{len(rows)} contracts ({underlying})")
+    res = backfill_options(client, rows, interval, days, progress=lambda s, n: typer.echo(f"  {s}: {n}"))
     typer.echo(f"total rows: {sum(res.values()):,}")
+
+
+@data_app.command("backfill-universe")
+def backfill_universe(years: float = typer.Option(0, help="Years of index history (0 = historical.backfill_years_index)"),
+                      stock_years: float = typer.Option(0, help="Years of stock history (0 = historical.backfill_years_stocks)"),
+                      options_days: int = typer.Option(60, help="Days of history for the live option contracts (0 = skip)")) -> None:
+    """One command for the full history of everything captured: NIFTY, VIX, BANKNIFTY, futures, the F&O stocks and the
+    cash names, on every configured interval, then the live option contracts. Safe to stop and re-run: it only
+    fetches what is missing."""
+    import pandas as pd
+
+    from mmm.broker.auth import get_client
+    from mmm.data.historical import backfill_options, ensure_history
+    from mmm.data.instruments import build_universe, fetch_spots, load_instruments
+    from mmm.data.nse import load_index_members
+    from mmm.settings import get_config
+
+    cfg = get_config()
+    client = get_client()
+    inst = load_instruments()
+    if inst.empty:
+        raise typer.BadParameter("No instrument snapshot; run `mmm data instruments` first")
+    spots = fetch_spots(client)
+    uni = build_universe(inst, None, with_extra=True, spots=spots, index_members=load_index_members())
+    today = date.today()
+    i_start = today - timedelta(days=int((years or cfg.historical.backfill_years_index) * 365))
+    s_start = today - timedelta(days=int((stock_years or cfg.historical.backfill_years_stocks) * 365))
+    fut_start = today - timedelta(days=120)
+    jobs: list[tuple[int, str, list[str], date]] = []
+    if uni.index is not None:
+        jobs.append((int(uni.index["instrument_token"]), cfg.universe.index_symbol, cfg.historical.intervals, i_start))
+    if uni.vix is not None:
+        jobs.append((int(uni.vix["instrument_token"]), cfg.universe.vix_symbol, cfg.historical.intervals, i_start))
+    jobs += [(int(r.instrument_token), r.tradingsymbol, cfg.historical.intervals, fut_start) for r in uni.futures.itertuples()]
+    ex = uni.extra
+    if ex is not None:
+        for u in ex.sets:
+            if u.spot is not None:
+                jobs.append((int(u.spot["instrument_token"]), str(u.spot["tradingsymbol"]), cfg.historical.intervals,
+                             i_start if u.kind == "index" else s_start))
+            jobs += [(int(r.instrument_token), r.tradingsymbol, cfg.historical.intervals, fut_start) for r in u.futures.itertuples()]
+        jobs += [(int(r.instrument_token), r.tradingsymbol, ["minute", "day"], s_start) for r in ex.cash.itertuples()]
+    typer.echo(f"{len(jobs)} instruments x intervals; index from {i_start}, stocks from {s_start}. Kite allows ~3 requests/s, "
+               "so a first run takes hours; re-running continues where it stopped.")
+    total = 0
+    for k, (tok, name, intervals, st) in enumerate(jobs, 1):
+        for iv in intervals:
+            n = ensure_history(client, tok, iv, st)
+            total += n
+            typer.echo(f"[{k}/{len(jobs)}] {name} {iv}: +{n:,} rows")
+    if options_days > 0:
+        frames = [uni.options] + ([u.options for u in ex.sets] if ex is not None else [])
+        rows = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame()
+        if not rows.empty:
+            typer.echo(f"Option contracts: {len(rows)} (live contracts only; Kite has no expired ones)")
+            res = backfill_options(client, rows, "minute", options_days, progress=lambda s, n: typer.echo(f"  {s}: {n}"))
+            total += sum(res.values())
+    typer.echo(f"Done: {total:,} rows added. Check with `mmm data verify`.")
+
+
+@data_app.command("nse-daily")
+def nse_daily(day: str = typer.Option("", "--date", help="One trading day, YYYY-MM-DD (default: catch up recent days)"),
+              days: int = typer.Option(0, help="Trading days to look back (default: nse.catch_up_days)"),
+              dataset: str = typer.Option("", help="Only these, comma-separated: delivery,participant_oi,fo_ban,fii_dii,index_members"),
+              force: bool = typer.Option(False, help="Download again even if a day is already OK"),
+              show_status: bool = typer.Option(False, "--status", help="Only show what is downloaded and what is missing")) -> None:
+    """Download the free NSE daily files (delivery %, participant-wise OI, F&O ban list, FII/DII, index members).
+
+    Runs by itself at 18:30 and whenever the scheduler starts; use this when the PC was off. Missing days are
+    fetched in one go; NSE serves FII/DII for the latest day only."""
+    from mmm.data import nse
+    from mmm.timeutil import now_ist
+
+    if show_status:
+        for ds, st in nse.status().items():
+            typer.echo(f"{ds:15s} last OK: {st['last_ok'] or '-':10s} not OK: {st['not_ok'] or 'none'}"
+                       + (f"  last error: {st['last_error']}" if st["last_error"] else ""))
+        return
+    sel = [x.strip() for x in dataset.split(",") if x.strip()] or None
+    if day:
+        targets = [date.fromisoformat(day)]
+    elif days:
+        targets = nse.trading_days_back(days, now_ist().date())
+    else:
+        targets = None
+    res = nse.run(days=targets, datasets=sel, force=force)
+    for line in nse.summary_lines(res):
+        typer.echo(line)
+    if not res:
+        typer.echo("Nothing to do: every recent day is already downloaded (use --force to fetch again).")
+    errs = [r for r in res if r.status == "ERROR"]
+    typer.echo(f"\n{sum(r.status == 'OK' for r in res)} OK, {sum(r.status == 'NOT_PUBLISHED' for r in res)} not published yet, "
+               f"{len(errs)} errors.")
+    if errs:
+        raise typer.Exit(1)
 
 
 def get_config_universe():
@@ -158,90 +274,20 @@ def get_config_universe():
 @data_app.command("verify")
 def verify(repair: bool = typer.Option(False, help="Re-fetch missing/partial sessions from Kite"),
            years: float = typer.Option(3.0, help="How far back the index/VIX/futures history is expected to reach"),
-           include_options: bool = typer.Option(True, help="Also check the active option contracts (minute)")) -> None:
+           include_options: bool = typer.Option(True, help="Also check the active option contracts (minute)"),
+           include_extra: bool = typer.Option(True, help="Also check BANKNIFTY, the F&O stocks and extra cash names")) -> None:
     """Check every tracked instrument/interval for missing or partial sessions; optionally repair them.
 
     Sessions come from the NIFTY 50 daily candles Kite served (not the holiday file). Option strikes are the
-    same +/- N strikes around the current spot that the collector captures. OK* = complete as far as Kite has data:
+    same strikes around the current price that the collector captures. OK* = complete as far as Kite has data:
     the remaining short days were re-fetched and Kite confirmed it has no more bars for them.
     """
-    from collections import Counter
+    from mmm.data.verify import run_verify
 
-    from mmm.data.instruments import build_universe, load_instruments
-    from mmm.data.state_db import StateDB
-    from mmm.data.verify import SessionCalendar, check, reference_spot, summarise
-    from mmm.data.verify import repair as _repair
-    from mmm.settings import get_config
-
-    cfg = get_config()
-    inst = load_instruments()
-    if inst.empty:
-        raise typer.BadParameter("No instrument snapshot; run `mmm data instruments` first")
-    state = StateDB()
-    idx = inst[(inst["exchange"] == cfg.universe.index_exchange) & (inst["tradingsymbol"] == cfg.universe.index_symbol)]
-    index_token = int(idx.iloc[0]["instrument_token"]) if not idx.empty else None
-    spot = reference_spot(index_token, state)
-    uni = build_universe(inst, spot)
-    cal = SessionCalendar.from_archive(index_token)
-    ledger = state.source_confirmed()
-    start = date.today() - timedelta(days=int(years * 365))
-    targets: list[tuple[int, str, list[str], date | None]] = []
-    if uni.index is not None:
-        targets.append((int(uni.index["instrument_token"]), cfg.universe.index_symbol, cfg.historical.intervals, start))
-    if uni.vix is not None:
-        targets.append((int(uni.vix["instrument_token"]), cfg.universe.vix_symbol, cfg.historical.intervals, start))
-    for r in uni.futures.itertuples():
-        targets.append((int(r.instrument_token), r.tradingsymbol, cfg.historical.intervals, None))
-    if include_options:
-        for r in uni.options.itertuples():
-            targets.append((int(r.instrument_token), r.tradingsymbol, ["minute"], None))
-    covs = []
-    for tok, name, intervals, st in targets:
-        for iv in intervals:
-            covs.append(check(tok, name, iv, start=st, calendar=cal, confirmed=ledger.get((tok, iv), {}),
-                              reference=tok == index_token))
-    if cal.last_confirmed:
-        typer.echo(f"Calendar: {len(cal.days)} sessions from NIFTY 50 daily candles up to {cal.last_confirmed}; "
-                   f"holiday file used after that. Option strikes around spot {spot:,.0f}." if spot else "")
-    df = summarise(covs)
-    is_opt = df["instrument"].str.contains("CE$|PE$", regex=True)
-    core = df[~is_opt]
-    typer.echo("== Index / VIX / futures")
-    typer.echo(core.to_string(index=False))
-    if include_options:
-        opt = df[is_opt]
-        counts = opt["status"].value_counts()
-        typer.echo(f"\n== Options ({len(opt)} contracts, minute): OK={int(counts.get('OK', 0))} OK*={int(counts.get('OK*', 0))} "
-                   f"GAPS={int(counts.get('GAPS', 0))} EMPTY={int(counts.get('EMPTY', 0))}")
-        bad = opt[opt["status"].isin(["GAPS", "EMPTY"])]
-        if not bad.empty:
-            typer.echo(bad.head(30).to_string(index=False))
-            if len(bad) > 30:
-                typer.echo(f"  ... {len(bad) - 30} more")
-    # dates missing from every core instrument after the last daily candle are probably unlisted holidays
-    core_covs = [c for c in covs if not (c.name.endswith("CE") or c.name.endswith("PE")) and c.interval == "minute" and c.rows > 0]
-    if core_covs:
-        cnt = Counter(d for c in core_covs for d in c.missing)
-        common = sorted(d for d, n in cnt.items() if n == len(core_covs))
-        if common:
-            typer.echo(f"\nDates missing for ALL core instruments (likely exchange holidays not listed in config/market_holidays.yaml): {', '.join(str(d) for d in common)}")
-    gaps = [c for c in covs if not c.ok and c.rows > 0]
-    empties = [c for c in covs if c.rows == 0]
-    typer.echo(f"\nSummary: {sum(1 for c in covs if c.ok)} OK ({sum(1 for c in covs if c.ok and c.confirmed)} of them OK*), "
-               f"{len(gaps)} with gaps, {len(empties)} empty")
-    typer.echo("OK* = the remaining short days were re-fetched and Kite has no more bars for them (thin trading, short sessions).")
-    if repair and (gaps or empties):
-        from mmm.broker.auth import get_client
-        from mmm.data.historical import backfill as _bf
-
-        client = get_client()
-        for i, c in enumerate(gaps, 1):
-            n = _repair(client, c, state=state)
-            typer.echo(f"  [{i}/{len(gaps)}] repaired {c.name} {c.interval}: {n} rows ({len(c.missing)} missing, {len(c.partial)} partial sessions)")
-        for i, c in enumerate(empties, 1):
-            n = _bf(client, c.token, c.interval, start if c.name in (cfg.universe.index_symbol, cfg.universe.vix_symbol) else date.today() - timedelta(days=100))
-            typer.echo(f"  [{i}/{len(empties)}] backfilled {c.name} {c.interval}: {n} rows")
-        typer.echo("Re-run `mmm data verify` to confirm. Days Kite has no more bars for now show as OK* and are not fetched again.")
+    try:
+        run_verify(repair=repair, years=years, include_options=include_options, include_extra=include_extra, echo=typer.echo)
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from None
 
 
 @data_app.command("probe-continuous")

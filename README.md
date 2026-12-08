@@ -94,6 +94,37 @@ reversal at a strong level, indecision after a 1-ATR run) with a Bonferroni-corr
 signal's score. The Research page shows a live watch of every in-context event since `patterns.observe_from`.
 **Rollback:** set `patterns.enabled: false` in `config/settings.yaml` and restart the ShareMarket-Web service.
 
+## Capture beyond NIFTY: BANKNIFTY, F&O stocks, NSE daily files
+`capture:` in `config/settings.yaml` adds instruments to the live capture (ticks in FULL mode, 1-minute candles,
+option chain snapshots every minute into the `option_chain_x` partition, 16:00 candle top-up, gap repair):
+
+- **BANKNIFTY**: spot, near and next futures, near and next *monthly* expiries at ATM ± 15 listed strikes.
+- **15 F&O stocks** (AUBANK, AXISBANK, BANKBARODA, BHARTIARTL, FEDERALBNK, HDFCBANK, ICICIBANK, IDFCFIRSTB,
+  INDUSINDBK, INFY, KOTAKBANK, LT, M&M, RELIANCE, SBIN): cash, near and next futures, current month ATM ± 8 and next
+  month ATM ± 4 strikes.
+- **Cash-only names**: every current NIFTY BANK member (from NSE's list) not already captured, for bank breadth.
+- 5-level depth on every tick for the NIFTY core; every 10 s for the added instruments (each tick still carries best
+  bid/ask with quantities).
+
+Analytics and signals still run on NIFTY only; BANKNIFTY analytics and shadow signals follow once about a month of
+option data exists.
+
+**NSE daily files** (`mmm/data/nse.py`): delivery %, participant-wise F&O OI, F&O ban list, FII/DII cash flows,
+index members. They download at 18:30, again whenever the scheduler starts (a PC switched on late catches up the
+last 10 trading days), and by hand:
+
+```powershell
+.\mmm.cmd data nse-daily                  # catch up every missing recent day
+.\mmm.cmd data nse-daily --date 2026-12-05
+.\mmm.cmd data nse-daily --status         # what is downloaded / missing
+```
+
+or the **Download NSE data now** button on the Health page. NSE serves FII/DII for the latest day only.
+
+**Reliability jobs**: 16:00 candle top-up is followed by an automatic gap check and repair of everything captured;
+09:05 alert when there is no Kite login; collector, disk, repair and NSE alerts are de-duplicated and listed on the
+Health page. Full history in one resumable command: `.\mmm.cmd data backfill-universe` (5 years index and stocks).
+
 ## Configuration
 `config/settings.yaml` (universe, session, risk, costs, scoring weights, validation gates),
 `config/market_holidays.yaml`. Secrets: Credential Manager or `.env` (git-ignored).
@@ -110,6 +141,7 @@ strategy EXPERIMENTAL/INSUFFICIENT_EVIDENCE until real archived history produces
 the gates, and only forward paper trading can mark one FORWARD_VALIDATED.
 
 ## Bootstrapping data
-`mmm data instruments` → `mmm data backfill --years 3` → `mmm data backfill-options` (active contracts only; expired
+`mmm data instruments` → `mmm data backfill-universe` (everything captured, resumable; or `mmm data backfill
+--years 3` for NIFTY only) → `mmm data backfill-options --underlying ALL` (active contracts only; expired
 strikes are not retrievable) → `mmm data options-snapshot` (latest closing chain incl. OI) → `mmm research run`.
 `mmm data export-seed` copies the archive into `./seed` for a one-time commit; `mmm data import-seed` restores it.

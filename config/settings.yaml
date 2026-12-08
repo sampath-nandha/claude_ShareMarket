@@ -97,6 +97,47 @@ data_sources:
     - {from_date: "2025-09-01", weekday: 1}
   expired_option_strikes_each_side: 12
 
+# Instruments captured beside the NIFTY core: live ticks (FULL mode), 1-minute candles, option chain snapshots every
+# minute, candle top-up at 16:00 and gap repair. Strikes are counted as listed strikes each side of ATM, per expiry.
+capture:
+  underlyings:
+    - name: "BANKNIFTY"
+      spot_symbol: "NIFTY BANK"
+      kind: index
+      futures_contracts: 2
+      strikes_each_side: [15, 15]      # near and next monthly expiry, ATM +/- 15 listed strikes (100-pt steps)
+      monthly_only: true               # BANKNIFTY has monthly options only since Nov 2024
+  stocks:                              # F&O stocks: cash + near/next futures + options
+    - AUBANK
+    - AXISBANK
+    - BANKBARODA
+    - BHARTIARTL
+    - FEDERALBNK
+    - HDFCBANK
+    - ICICIBANK
+    - IDFCFIRSTB
+    - INDUSINDBK
+    - INFY
+    - KOTAKBANK
+    - LT
+    - M&M
+    - RELIANCE
+    - SBIN
+  stock_futures_contracts: 2
+  stock_strikes_each_side: [8, 4]      # current month ATM +/- 8, next month ATM +/- 4
+  extra_cash: []                       # cash-only symbols to add by hand
+  nse_index_members: ["NIFTY BANK"]    # every current member of these NSE indices is captured (cash), from the NSE daily list
+  depth_every_s: 10                    # 5-level depth sampled every 10 s for the added instruments (best bid/ask on every tick)
+
+# Free daily NSE files Kite does not provide. Runs at 18:30, catches up missed days when the scheduler starts,
+# and can be run by hand: `mmm data nse-daily`. A failure never affects capture or trading; it only raises an alert.
+nse:
+  enabled: true
+  run_at: "18:30"
+  catch_up_days: 10
+  datasets: ["delivery", "participant_oi", "fo_ban", "fii_dii", "index_members"]
+  indices: ["NIFTY 50", "NIFTY BANK"]
+
 session:
   timezone: "Asia/Kolkata"
   open: "09:15"
@@ -119,7 +160,7 @@ historical:
     day: 2000
   requests_per_second: 3
   backfill_years_index: 5
-  backfill_years_stocks: 2
+  backfill_years_stocks: 5
 
 pricing:
   # Internal modelling assumptions (NOT Zerodha data). Used by the Greeks engine.

@@ -214,3 +214,142 @@ def reference_spot(index_token: int | None, state=None) -> float | None:
 def unlisted_holiday_hint(missing: list[date]) -> list[date]:
     """Dates missing across *every* instrument are probably exchange holidays absent from market_holidays.yaml."""
     return [d for d in missing if is_trading_day(d)]
+
+
+def run_verify(repair: bool = False, years: float = 3.0, include_options: bool = True, include_extra: bool = True,
+               echo=print, state=None, client=None) -> dict:
+    """Check (and optionally repair) every captured instrument. Shared by `mmm data verify` and the 16:00 job.
+
+    Returns {"checked", "ok", "gaps", "empty", "repaired_rows"}."""
+    from collections import Counter
+    from datetime import date as _date
+
+    from mmm.data.instruments import build_universe, load_instruments
+    from mmm.data.state_db import StateDB
+    from mmm.settings import get_config
+
+    cfg = get_config()
+    inst = load_instruments()
+    if inst.empty:
+        raise RuntimeError("No instrument snapshot; run `mmm data instruments` first")
+    state = state or StateDB()
+    idx = inst[(inst["exchange"] == cfg.universe.index_exchange) & (inst["tradingsymbol"] == cfg.universe.index_symbol)]
+    index_token = int(idx.iloc[0]["instrument_token"]) if not idx.empty else None
+    spot = reference_spot(index_token, state)
+    spots = _extra_spots(inst, state) if include_extra else {}
+    members = None
+    if include_extra:
+        from mmm.data.nse import load_index_members
+
+        members = load_index_members()
+    uni = build_universe(inst, spot, with_extra=include_extra, spots=spots, index_members=members)
+    cal = SessionCalendar.from_archive(index_token)
+    ledger = state.source_confirmed()
+    today = _date.today()
+    start = today - timedelta(days=int(years * 365))
+    stock_start = today - timedelta(days=int(cfg.historical.backfill_years_stocks * 365))
+    long_start: dict[int, date] = {}
+    targets: list[tuple[int, str, list[str], date | None]] = []
+    if uni.index is not None:
+        targets.append((int(uni.index["instrument_token"]), cfg.universe.index_symbol, cfg.historical.intervals, start))
+    if uni.vix is not None:
+        targets.append((int(uni.vix["instrument_token"]), cfg.universe.vix_symbol, cfg.historical.intervals, start))
+    for r in uni.futures.itertuples():
+        targets.append((int(r.instrument_token), r.tradingsymbol, cfg.historical.intervals, None))
+    if include_options:
+        for r in uni.options.itertuples():
+            targets.append((int(r.instrument_token), r.tradingsymbol, ["minute"], None))
+    ex = uni.extra
+    if ex is not None:
+        for u in ex.sets:
+            if u.spot is not None:
+                st = start if u.kind == "index" else stock_start
+                tok = int(u.spot["instrument_token"])
+                long_start[tok] = st
+                targets.append((tok, str(u.spot["tradingsymbol"]), cfg.historical.intervals, st))
+            for r in u.futures.itertuples():
+                targets.append((int(r.instrument_token), r.tradingsymbol, cfg.historical.intervals, None))
+            if include_options:
+                for r in u.options.itertuples():
+                    targets.append((int(r.instrument_token), r.tradingsymbol, ["minute"], None))
+        for r in ex.cash.itertuples():
+            long_start[int(r.instrument_token)] = stock_start
+            targets.append((int(r.instrument_token), r.tradingsymbol, ["minute", "day"], stock_start))
+    if uni.index is not None:
+        long_start[int(uni.index["instrument_token"])] = start
+    if uni.vix is not None:
+        long_start[int(uni.vix["instrument_token"])] = start
+    covs = []
+    for tok, name, intervals, st in targets:
+        for iv in intervals:
+            covs.append(check(tok, name, iv, start=st, calendar=cal, confirmed=ledger.get((tok, iv), {}),
+                              reference=tok == index_token))
+    if cal.last_confirmed and spot:
+        echo(f"Calendar: {len(cal.days)} sessions from NIFTY 50 daily candles up to {cal.last_confirmed}; "
+             f"holiday file used after that. NIFTY option strikes around spot {spot:,.0f}.")
+    df = summarise(covs)
+    is_opt = df["instrument"].str.contains("CE$|PE$", regex=True)
+    core = df[~is_opt]
+    echo("== Index / VIX / futures / stocks")
+    bad_core = core[~core["status"].isin(["OK", "OK*"])]
+    echo(core.to_string(index=False) if len(core) <= 80 else
+         f"{len(core)} instrument-intervals: {int((~core.index.isin(bad_core.index)).sum())} OK; not OK:\n" + bad_core.to_string(index=False))
+    if include_options:
+        opt = df[is_opt]
+        counts = opt["status"].value_counts()
+        echo(f"\n== Options ({len(opt)} contracts, minute): OK={int(counts.get('OK', 0))} OK*={int(counts.get('OK*', 0))} "
+             f"GAPS={int(counts.get('GAPS', 0))} EMPTY={int(counts.get('EMPTY', 0))}")
+        bad = opt[opt["status"].isin(["GAPS", "EMPTY"])]
+        if not bad.empty:
+            echo(bad.head(30).to_string(index=False))
+            if len(bad) > 30:
+                echo(f"  ... {len(bad) - 30} more")
+    core_covs = [c for c in covs if not (c.name.endswith("CE") or c.name.endswith("PE")) and c.interval == "minute" and c.rows > 0]
+    if core_covs:
+        cnt = Counter(d for c in core_covs for d in c.missing)
+        common = sorted(d for d, n in cnt.items() if n == len(core_covs))
+        if common:
+            echo(f"\nDates missing for ALL core instruments (likely exchange holidays not listed in config/market_holidays.yaml): {', '.join(str(d) for d in common)}")
+    gaps = [c for c in covs if not c.ok and c.rows > 0]
+    empties = [c for c in covs if c.rows == 0]
+    echo(f"\nSummary: {sum(1 for c in covs if c.ok)} OK ({sum(1 for c in covs if c.ok and c.confirmed)} of them OK*), "
+         f"{len(gaps)} with gaps, {len(empties)} empty")
+    echo("OK* = the remaining short days were re-fetched and Kite has no more bars for them (thin trading, short sessions).")
+    repaired = 0
+    if repair and (gaps or empties):
+        from mmm.data.historical import backfill as _bf
+
+        if client is None:
+            from mmm.broker.auth import get_client
+
+            client = get_client()
+        for i, c in enumerate(gaps, 1):
+            n = repair_fn(client, c, state=state)
+            repaired += n
+            echo(f"  [{i}/{len(gaps)}] repaired {c.name} {c.interval}: {n} rows ({len(c.missing)} missing, {len(c.partial)} partial sessions)")
+        for i, c in enumerate(empties, 1):
+            n = _bf(client, c.token, c.interval, long_start.get(c.token, today - timedelta(days=100)))
+            repaired += n
+            echo(f"  [{i}/{len(empties)}] backfilled {c.name} {c.interval}: {n} rows")
+        echo("Re-run `mmm data verify` to confirm. Days Kite has no more bars for now show as OK* and are not fetched again.")
+    return {"checked": len(covs), "ok": sum(1 for c in covs if c.ok), "gaps": len(gaps), "empty": len(empties), "repaired_rows": repaired}
+
+
+repair_fn = repair
+
+
+def _extra_spots(inst: pd.DataFrame, state) -> dict[str, float]:
+    """Last archived close (else the chain-snapshot value) of each capture underlying, for choosing strikes."""
+    from mmm.settings import get_config
+
+    cfg = get_config()
+    out = dict(state.get_kv("spots") or {})
+    nse = inst[inst["exchange"] == cfg.universe.index_exchange]
+    for u in cfg.capture.all_underlyings():
+        row = nse[nse["tradingsymbol"] == u.spot]
+        if row.empty:
+            continue
+        p = reference_spot(int(row.iloc[0]["instrument_token"]))
+        if p:
+            out[u.name] = p
+    return out
