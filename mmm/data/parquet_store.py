@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import glob
+import os
+import time
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -58,9 +60,32 @@ def write_candles(df: pd.DataFrame, interval: str, token: int) -> int:
             merged = part.sort_values("ts")
         tmp = path.with_suffix(".tmp.parquet")
         merged[CANDLE_COLS].to_parquet(tmp, index=False, compression="zstd")
-        tmp.replace(path)
+        replace_with_retry(tmp, path)
         written += len(part)
     return written
+
+
+REPLACE_WAITS = (0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0)   # ~12 s in all
+
+
+def replace_with_retry(tmp: Path, path: Path, waits: tuple[float, ...] = REPLACE_WAITS) -> None:
+    """Atomically move `tmp` over `path`, waiting out a brief lock on Windows.
+
+    Windows refuses the rename (WinError 5 / 32) while any other program has the target open: antivirus or the
+    search indexer scanning a file that was just written, or another process reading it. Those locks last
+    moments, so retry a few times before giving up; on final failure the temp file is removed.
+    """
+    for i, wait in enumerate((*waits, None)):
+        try:
+            os.replace(tmp, path)
+            if i:
+                log.info("parquet_replace_retried", path=str(path), attempts=i + 1)
+            return
+        except PermissionError:
+            if wait is None:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(wait)
 
 
 def read_candles(

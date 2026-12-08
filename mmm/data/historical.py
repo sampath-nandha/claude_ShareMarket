@@ -95,17 +95,27 @@ def ensure_history(client, token: int, interval: str, start: date, archive_raw: 
     return total
 
 
-def backfill_options(client, option_rows, interval: str = "minute", days: int = 60, progress=None) -> dict[str, int]:
+def backfill_options(client, option_rows, interval: str = "minute", days: int = 60, progress=None,
+                     failures: list[tuple[str, str]] | None = None) -> dict[str, int]:
     """Backfill candles (with OI) for currently active option contracts.
 
     Kite serves history only for contracts that still exist in the instrument master, so this must run while
     the contracts are alive; expired strikes are gone for good. `option_rows` is the Universe.options frame.
+    Resumable: contracts already stored are only topped up. A contract that fails (e.g. its file stays locked)
+    is logged, appended to `failures` as (symbol, error) and skipped, so one bad file never stops the run.
     """
-    end = now_ist().date()
-    start = end - timedelta(days=days)
+    start = now_ist().date() - timedelta(days=days)
     out: dict[str, int] = {}
     for r in option_rows.itertuples():
-        n = backfill(client, int(r.instrument_token), interval, start, end, oi=True, archive_raw=False)
+        try:
+            n = ensure_history(client, int(r.instrument_token), interval, start)
+        except Exception as exc:  # noqa: BLE001 - keep going; the next run retries this contract
+            log.warning("option_backfill_failed", symbol=r.tradingsymbol, token=int(r.instrument_token), error=str(exc))
+            if failures is not None:
+                failures.append((r.tradingsymbol, str(exc)))
+            if progress:
+                progress(r.tradingsymbol, f"FAILED ({exc.__class__.__name__}); re-run to retry")
+            continue
         out[r.tradingsymbol] = n
         if progress:
             progress(r.tradingsymbol, n)

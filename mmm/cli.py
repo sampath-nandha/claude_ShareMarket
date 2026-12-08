@@ -232,8 +232,13 @@ def backfill_universe(years: float = typer.Option(0, help="Years of index histor
         rows = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame()
         if not rows.empty:
             typer.echo(f"Option contracts: {len(rows)} (live contracts only; Kite has no expired ones)")
-            res = backfill_options(client, rows, "minute", options_days, progress=lambda s, n: typer.echo(f"  {s}: {n}"))
+            failed: list[tuple[str, str]] = []
+            res = backfill_options(client, rows, "minute", options_days, progress=lambda s, n: typer.echo(f"  {s}: {n}"),
+                                   failures=failed)
             total += sum(res.values())
+            if failed:
+                typer.echo(f"\n{len(failed)} option contract(s) failed and were skipped: {', '.join(s for s, _ in failed[:10])}"
+                           f"{' ...' if len(failed) > 10 else ''}\nRun the same command again to retry them; finished ones are not re-downloaded.")
     typer.echo(f"Done: {total:,} rows added. Check with `mmm data verify`.")
 
 
