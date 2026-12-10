@@ -22,6 +22,18 @@ log = structlog.get_logger(__name__)
 STATIC = Path(__file__).parent / "static"
 
 
+class RevalidatingStatic(StaticFiles):
+    """Static files the browser must re-check (cheap ETag request) before reuse, so a `git pull` + restart shows
+    new pages and menu items without a hard refresh. Vendor libraries keep normal caching."""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        path = str(args[0] if args else kwargs.get("full_path", ""))
+        if "vendor" not in path.replace("\\", "/").split("/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 def create_app(live: bool = True) -> FastAPI:
     hub = TickHub()
 
@@ -37,7 +49,7 @@ def create_app(live: bool = True) -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=2048)
     for r in (market.router, options.router, signals.router, research.router, system.router, paper.router, journal.router):
         app.include_router(r)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", RevalidatingStatic(directory=STATIC), name="static")
 
     @app.get("/", include_in_schema=False)
     def index():

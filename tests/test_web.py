@@ -151,6 +151,9 @@ def test_static_assets_and_pages_exist(client):
     for page in ("overview", "condition", "premarket", "priceaction", "futures", "options", "breadth", "signals", "paper", "journal", "risk", "backtest", "research", "replay", "health"):
         assert f'"{page}"' in app_js and (STATIC / "js" / "pages" / f"{page}.js").exists()
     assert "http" not in (STATIC / "vendor" / "ag-theme-quartz-no-font.min.css").read_text()   # no external font fetch
+    # app scripts are revalidated so new pages appear after a pull + restart without a hard refresh
+    assert client.get("/static/js/app.js").headers["cache-control"] == "no-cache"
+    assert client.get("/static/js/pages/journal.js").headers["cache-control"] == "no-cache"
 
 
 def test_no_order_routes(client):
