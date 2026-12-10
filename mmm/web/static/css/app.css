@@ -36,7 +36,7 @@ h2 { margin: 0 0 4px; font-size: 18px; } h3 { margin: 0 0 8px; font-size: 14px; 
 .row { display: flex; gap: 12px; flex-wrap: wrap; } .row > .col { flex: 1 1 380px; min-width: 0; }
 .controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-bottom: 10px; }
 .field { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
-select, input, button { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font: inherit; }
+select, input, button, textarea { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font: inherit; }
 button { cursor: pointer; } button:hover { border-color: var(--accent); }
 button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
@@ -86,3 +86,4 @@ pre.json { background: var(--bg); padding: 8px; border-radius: 4px; overflow: au
 .g-sub { color: var(--warn); font-size: 12px; margin-top: 6px; }
 .g-reasons { margin: 8px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; }
 @media (max-width: 900px) { .g-row { grid-template-columns: 1fr; } }
+.card h4 { margin: 12px 0 4px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }

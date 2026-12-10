@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -243,6 +243,32 @@ class PaperCfg(BaseModel):
     max_quote_age_s: int = 60
     delta_band: list[float] = Field(default_factory=lambda: [0.2, 0.65])
     exclude_rejected: bool = True           # skip strategies the research registry marked REJECTED
+    strategies: list[str] = Field(default_factory=list)   # empty = strategies.enabled
+    setup_timeframe: str = "5minute"        # bar the trader decides on: "5minute" or "15minute"
+    level_profile: str | None = None        # None = strategies.level_profile
+    # Level confluence gate: trade only when every group of at least one combination has a level within near_points
+    # of the entry. Groups: OI, VWAP, OR, DAY_HL, PIVOT, CPR (mmm.signals.confluence_rule). Empty = no gate.
+    confluence: list[list[str]] = Field(default_factory=list)
+    near_points: float = 10.0
+    # Position size: "fit" = as many lots as the capital allows (up to max_lots); "confidence" = lots by confidence
+    # tier (LOW/MEDIUM/HIGH), held at 1 lot until the forward test has evidence (scale_after_trades closed trades,
+    # net positive, win rate >= scale_min_win_rate).
+    sizing: str = "fit"
+    lots_by_confidence: dict[str, int] = Field(default_factory=lambda: {"LOW": 1, "MEDIUM": 2, "HIGH": 3})
+    high_score: float = 60.0
+    scale_after_trades: int = 30
+    scale_min_win_rate: float = 0.45
+
+    @model_validator(mode="after")
+    def _check(self) -> PaperCfg:
+        from mmm.signals.confluence_rule import validate_combos
+
+        validate_combos(self.confluence)
+        if self.setup_timeframe not in ("5minute", "15minute"):
+            raise ValueError("paper.setup_timeframe must be 5minute or 15minute")
+        if self.sizing not in ("fit", "confidence"):
+            raise ValueError("paper.sizing must be fit or confidence")
+        return self
 
 
 class AppConfig(BaseModel):

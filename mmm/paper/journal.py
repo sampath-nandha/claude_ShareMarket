@@ -55,10 +55,15 @@ class Journal:
         t["mae"] = min(t.get("mae") or 0.0, move)
         self.state.upsert_trade(self._clean(t))
 
-    def close_trade(self, trade_id: str, exit_price: float, exit_reason: str, exit_ts: datetime | None = None) -> dict[str, Any]:
-        t = self._get(trade_id)
-        if t is None:
+    def close_trade(self, trade_id: str, exit_price: float, exit_reason: str, exit_ts: datetime | None = None,
+                    payload_update: dict[str, Any] | None = None) -> dict[str, Any]:
+        t = self._clean(self._get(trade_id) or {})
+        if not t:
             raise KeyError(trade_id)
+        if t.get("exit_price") is not None:
+            raise ValueError(f"trade {trade_id} is already closed")
+        if payload_update:
+            t["payload"] = {**(t.get("payload") or {}), **payload_update}
         sign = 1 if t["direction"] in ("BUY", "LONG", "BULLISH") else -1
         qty = int(t["qty"])
         gross = sign * (exit_price - t["entry_price"]) * qty
@@ -93,6 +98,19 @@ class Journal:
             "avg_win": float(closed.loc[closed["pnl_net"] > 0, "pnl_net"].mean()) if wins else 0.0,
             "avg_loss": float(closed.loc[closed["pnl_net"] < 0, "pnl_net"].mean()) if (closed["pnl_net"] < 0).any() else 0.0,
         }
+
+    def update_payload(self, trade_id: str, **fields: Any) -> dict[str, Any]:
+        """Merge fields into a trade's payload (journal notes, tags, exit details)."""
+        t = self._clean(self._get(trade_id) or {})
+        if not t:
+            raise KeyError(trade_id)
+        t["payload"] = {**(t.get("payload") or {}), **fields}
+        self.state.upsert_trade(t)
+        return t
+
+    def get(self, trade_id: str) -> dict[str, Any] | None:
+        t = self._get(trade_id)
+        return self._clean(t) if t else None
 
     def _get(self, trade_id: str) -> dict[str, Any] | None:
         for t in self.state.trades():

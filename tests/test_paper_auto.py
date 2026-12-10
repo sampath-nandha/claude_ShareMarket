@@ -23,6 +23,9 @@ def env(tmp_path, monkeypatch):
     from mmm import settings
 
     settings.get_secrets.cache_clear()
+    pc = settings.get_config().paper            # these tests cover the plain 5-minute rules (no level gate)
+    for k, v in {"setup_timeframe": "5minute", "confluence": [], "sizing": "fit", "level_profile": None}.items():
+        monkeypatch.setattr(pc, k, v)
     yield tmp_path
     settings.get_secrets.cache_clear()
 

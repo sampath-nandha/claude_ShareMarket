@@ -26,6 +26,7 @@ import structlog
 
 from mmm.analytics.candles import MINUTES
 from mmm.settings import get_config
+from mmm.signals.confluence_rule import kinds_of, matching_combos, near_levels
 from mmm.signals.engine import FrameCache, build_context, stage1
 from mmm.strategies import Strategy, load_strategies
 
@@ -49,6 +50,7 @@ class BacktestConfig:
     strategies: list[str] | None = None
     level_profile: str | None = None     # None = settings.strategies.level_profile
     near_points: float = 10.0            # levels within this many index points of the fill are recorded on the trade
+    confluence: list[list[str]] | None = None   # level-group combinations a candidate must meet (paper gate); None = no gate
 
 
 @dataclass
@@ -158,6 +160,10 @@ def _simulate(bars: pd.DataFrame, cfg: BacktestConfig, sessions: list[date], res
                 continue
             cands = stage1(ctx, strategies, dedupe_candidates=not research_mode)
             n_cand += len(cands)
+            if cands and cfg.confluence:
+                kinds = kinds_of(near_levels(ctx.levels, float(closes[i]), cfg.near_points))
+                if not matching_combos(kinds, cfg.confluence):
+                    cands = []
             if not cands:
                 continue
             nxt = idxs[j + 1]

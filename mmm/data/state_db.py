@@ -289,6 +289,11 @@ class StateDB:
         rows = self._conn.execute("SELECT * FROM paper_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{"id": r["id"], "ts": r["ts"], "event": r["event"], "message": r["message"], "detail": json.loads(r["detail_json"] or "{}")} for r in rows]
 
+    def paper_logs_between(self, start: str, end: str, limit: int = 400) -> list[dict[str, Any]]:
+        """Paper log entries with start <= ts <= end (ISO strings, IST), oldest first."""
+        rows = self._conn.execute("SELECT * FROM paper_log WHERE ts >= ? AND ts <= ? ORDER BY id LIMIT ?", (start, end, limit)).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "event": r["event"], "message": r["message"], "detail": json.loads(r["detail_json"] or "{}")} for r in rows]
+
 
 def _json_default(v: Any) -> Any:
     if isinstance(v, datetime):

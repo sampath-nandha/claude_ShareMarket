@@ -57,7 +57,7 @@ export async function mount(root, { live }) {
       grid(tg, [t("entry_ts", "entry"), t("exit_ts", "exit"), txtCol("instrument", "contract", { flex: 2 }), fmtCol("qty", "qty", 0), fmtCol("entry_price", "buy"), fmtCol("exit_price", "sell"),
         txtCol("exit_reason", "exit"), fmtCol("pnl_gross", "gross Rs", 0, { cellClass: signCellClass }), fmtCol("costs", "costs Rs", 0), fmtCol("pnl_net", "net Rs", 0, { cellClass: signCellClass }),
         fmtCol("mfe", "best move"), fmtCol("mae", "worst move"), txtCol("notes", "strategy")], d.trades, { height: Math.min(420, 60 + 27 * d.trades.length) });
-    } else tg.appendChild(note("No paper trades yet. The trader acts on 5-minute bar closes between the entry-window times, during market hours, with real captured data."));
+    } else tg.appendChild(note(`No paper trades yet. The trader acts on ${d.config.setup_timeframe.replace("minute", "-minute")} bar closes between the entry-window times, during market hours, with real captured data.`));
     const lg = el("div");
     const rows = d.log.filter((r) => st.filter === "ALL" || r.event === st.filter);
     body.appendChild(card("Detailed log", el("div", { class: "controls" }, select(EVENTS, st.filter, (v) => { st.filter = v; load(); }, "event"),

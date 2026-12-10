@@ -11,7 +11,8 @@ STATIC = Path(__file__).resolve().parents[1] / "mmm" / "web" / "static"
 GETS = ["/api/status", "/api/version", "/api/overview", "/api/overview?tf=minute&instrument=overlay&sessions=2", "/api/overview?instrument=fut&tf=15minute",
         "/api/premarket", "/api/priceaction", "/api/futures", "/api/futures?direction=BEARISH", "/api/breadth", "/api/options", "/api/options/theta",
         "/api/signals", "/api/risk", "/api/account", "/api/backtest/options", "/api/research", "/api/replay/sessions", "/api/health", "/api/coverage/detail",
-        "/api/patterns/watch", "/api/condition", "/api/condition?horizon=60minute", "/api/condition?horizon=day&with_path=false", "/api/paper"]
+        "/api/patterns/watch", "/api/condition", "/api/condition?horizon=60minute", "/api/condition?horizon=day&with_path=false", "/api/paper",
+        "/api/journal", "/api/journal?mode=PAPER&days=7"]
 
 
 @pytest.fixture(scope="module")
@@ -147,7 +148,7 @@ def test_static_assets_and_pages_exist(client):
         assert asset in html
         assert client.get(f"/static/{'vendor/' if 'js/app' not in asset else ''}{asset}").status_code == 200
     app_js = (STATIC / "js" / "app.js").read_text()
-    for page in ("overview", "condition", "premarket", "priceaction", "futures", "options", "breadth", "signals", "paper", "risk", "backtest", "research", "replay", "health"):
+    for page in ("overview", "condition", "premarket", "priceaction", "futures", "options", "breadth", "signals", "paper", "journal", "risk", "backtest", "research", "replay", "health"):
         assert f'"{page}"' in app_js and (STATIC / "js" / "pages" / f"{page}.js").exists()
     assert "http" not in (STATIC / "vendor" / "ag-theme-quartz-no-font.min.css").read_text()   # no external font fetch
 
@@ -189,3 +190,41 @@ def test_health_shows_capture_alerts_and_nse_run(client, monkeypatch):
     h = client.get("/api/health").json()
     assert h["nse_run"]["state"] == "DONE" and h["nse_run"]["results"][0]["status"] == "OK"
     assert "alerts" in h and "capture" in h and isinstance(h["nse"], list) and "option_chain_x" in h["partitions"]
+
+
+def test_trade_journal_records_notes_manual_trades_and_export(client):
+    from mmm.paper.journal import Journal
+    from mmm.web import data
+
+    j = Journal(data.state_db())
+    payload = {"auto": True, "strategy": "PA06", "direction": "BULLISH", "timeframe": "15minute", "spot_entry": 25010.0,
+               "contract": {"tradingsymbol": "NIFTYTESTCE", "token": 9, "strike": 25000, "option_type": "CE", "expiry": "2026-12-15",
+                            "lots": 1, "lot_size": 75},
+               "levels_near": [{"kind": "MERGED", "price": 25005.0, "distance": -5.0, "members": ["OI_S", "PIV_P"]}],
+               "groups": ["OI", "PIVOT"], "combos": ["OI + PIVOT"], "confidence": "LOW", "score": 55,
+               "sizing": {"mode": "confidence", "suggested": 1, "lots": 1, "note": "LOW confidence suggests 1 lot(s)"},
+               "strikes": [{"strike": 25000, "tradingsymbol": "NIFTYTESTCE", "why": "CHOSEN: nearest the money"}]}
+    tid = j.open_trade("PAPER", "NIFTYTESTCE", "BUY", 75, 100.0, stop=24980, target1=25060, notes="auto PA06", payload=payload)
+    j.close_trade(tid, 130.0, "TARGET1", payload_update={"spot_exit": 25062.0, "hold_minutes": 35})
+    d = client.get("/api/journal").json()
+    row = next(r for r in d["rows"] if r["trade_id"] == tid)
+    assert row["result"] == "WIN" and row["combos"] == "OI + PIVOT" and row["strike"] == 25000 and row["lots"] == 1
+    assert row["spot_exit"] == 25062.0 and row["hold_minutes"] == 35 and "OI_S/PIV_P" in row["levels"]
+    assert any(g["group"] == "OI + PIVOT" and g["wins"] == 1 for g in d["by"]["combo"]) and d["evidence"]["status"] == "COLLECTING"
+    assert d["rules"]["timeframe"] in ("5minute", "15minute")
+    # notes, detail
+    assert client.post(f"/api/journal/trade/{tid}/note", json={"note": "clean break", "tags": ["A+"], "followed_plan": True}).status_code == 200
+    det = client.get(f"/api/journal/trade/{tid}").json()
+    assert det["row"]["note"] == "clean break" and det["row"]["tags"] == "A+" and det["strikes"][0]["why"].startswith("CHOSEN")
+    assert client.get("/api/journal/trade/nope").status_code == 404
+    # manual trade: record, close, refuse to close twice, refuse to close a paper trade
+    m = client.post("/api/journal/manual", json={"instrument": "niftymanpe", "option_type": "PE", "strike": 24900, "lots": 2, "lot_size": 75,
+                                                  "entry_price": 80, "entry_ts": "10:05", "strategy": "own read"}).json()["trade_id"]
+    r = client.post(f"/api/journal/trade/{m}/close", json={"price": 70, "reason": "STOP", "exit_ts": "10:40"})
+    assert r.status_code == 200 and r.json()["pnl_net"] < 0
+    assert client.post(f"/api/journal/trade/{m}/close", json={"price": 70}).status_code == 400
+    assert client.post(f"/api/journal/trade/{tid}/close", json={"price": 70}).status_code == 400
+    mr = next(x for x in client.get("/api/journal?mode=MANUAL").json()["rows"] if x["trade_id"] == m)
+    assert mr["instrument"] == "NIFTYMANPE" and mr["qty"] == 150 and mr["result"] == "LOSS" and mr["hold_minutes"] == 35
+    csv = client.get("/api/journal/export.csv")
+    assert csv.status_code == 200 and "trade_id,mode,result" in csv.text and tid in csv.text

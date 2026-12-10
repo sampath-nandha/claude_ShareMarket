@@ -231,7 +231,23 @@ paper:
   max_daily_loss: 3000
   max_quote_age_s: 60            # skip entries/exits on option quotes older than this
   delta_band: [0.2, 0.65]
-  exclude_rejected: true         # do not paper-trade strategies research has REJECTED
+  # Confluence forward test (chosen 2026-12-10 from `mmm research confluence`; each combination had only 1-2 trades
+  # in that study, so this is a paper test to collect evidence, not a proven edge).
+  exclude_rejected: false        # the confluence study pooled all strategies; the level gate below is the filter
+  strategies: []                 # empty = strategies.enabled
+  setup_timeframe: "15minute"    # decide on 15-minute bar closes
+  level_profile: "focus"         # PDVWAP, ORH/ORL, today's high/low, pivot P/R1/S1, CPR TC/BC, OI walls; 10-pt merge
+  near_points: 10                # a level counts when within 10 index points of the entry
+  confluence:                    # trade only when ALL groups of at least ONE line are near the entry
+    - ["OI", "OR", "CPR"]
+    - ["OI", "PIVOT"]
+    - ["OI", "DAY_HL", "PIVOT"]
+    - ["OI", "OR", "DAY_HL"]
+  sizing: "confidence"           # lots by confidence tier; "fit" = as many lots as the capital allows
+  lots_by_confidence: {LOW: 1, MEDIUM: 2, HIGH: 3}
+  high_score: 60                 # signal score that adds a confidence point
+  scale_after_trades: 30         # stay at 1 lot until 30 closed confluence trades ...
+  scale_min_win_rate: 0.45       # ... are net positive with a win rate of at least 45%
 
 # Candlestick pattern trial (15 patterns as Phase-4 features). Set enabled: false to roll back: the patterns then
 # leave the feature study, the signal score and the UI. They only ever affect a score after passing the study.

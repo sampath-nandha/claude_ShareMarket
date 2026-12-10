@@ -85,6 +85,23 @@ Limits: 3 trades and Rs 3,000 loss per day. Everything is on the **Paper Trading
 `mmm paper backtest` (or the page's button) backtests the same rules: direction confidence on all index history,
 option confidence where option candles are archived. `mmm paper status | pause | resume`.
 
+**Confluence forward test (from 2026-12-10).** The paper settings in `config/settings.yaml` now trade on 15-minute bar
+closes with the `focus` levels, and only when an option OI wall and every other group of at least one combination
+sit within 10 points of the entry: OI + OR + CPR, OI + PIVOT, OI + DAY_HL + PIVOT, OI + OR + DAY_HL
+(`paper.confluence`; groups in `mmm/signals/confluence_rule.py`). These came from `mmm research confluence`, where
+each had only 1-2 trades, so this is a test to collect evidence, not a proven edge. Size follows a confidence tier
+(one point per level group beyond two, one for a signal score >= 60: LOW 1, MEDIUM 2, HIGH 3 lots, within the
+capital), but stays at 1 lot until 30 closed confluence trades are net positive with a win rate of at least 45%.
+`paper.sizing: "fit"`, `paper.confluence: []` and `paper.setup_timeframe: "5minute"` restore the earlier rules.
+
+**Trade Journal page.** Every paper and manual trade with the underlying, contract (CE/PE, strike, expiry), strategy,
+timeframe, the levels and combinations near the entry, confidence and its reasons, suggested and taken lots, capital
+used, entry/exit time, premium and NIFTY level, stop/targets, exit reason, hold time, gross, costs, net, return and
+best/worst move. Each trade also keeps the strike comparison at entry (premium, spread, delta, IV, OI, cost per lot
+and why each strike was or was not chosen) and its log timeline. You can add notes, tags and "followed the plan",
+record and close trades you placed yourself, filter, see results by combination, confidence, strategy, exit reason and
+entry hour, and export CSV.
+
 ## Candlestick pattern trial (from 2026-11-23)
 15 patterns (`mmm/analytics/patterns.py`): momentum/continuation (marubozu, three soldiers/crows, inside-bar breakout,
 NR7 breakout, three methods), reversal (engulfing, hammer/shooting star, morning/evening star, tweezer, piercing/dark

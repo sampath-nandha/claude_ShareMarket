@@ -27,18 +27,13 @@ from mmm.backtest.engine import BacktestConfig, run_backtest
 from mmm.data import paths
 from mmm.research.sweep import _f, quick_stats
 from mmm.settings import get_config
+from mmm.signals.confluence_rule import GROUPS as RULE_GROUPS
 from mmm.timeutil import now_ist
 
 log = structlog.get_logger(__name__)
 
-GROUPS: dict[str, tuple[str, ...]] = {
-    "VWAP": ("PDVWAP",),
-    "OR": ("ORH", "ORL"),
-    "DAY_HL": ("SH", "SL"),
-    "PIVOT": ("PIV_P", "PIV_R1", "PIV_S1"),
-    "CPR": ("CPR_TC", "CPR_BC"),
-}
-OI = ("OI_R", "OI_S")
+GROUPS: dict[str, tuple[str, ...]] = {g: k for g, k in RULE_GROUPS.items() if g != "OI"}
+OI = RULE_GROUPS["OI"]
 MIN_TRADES = 30
 
 
