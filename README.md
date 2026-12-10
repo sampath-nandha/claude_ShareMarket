@@ -118,6 +118,11 @@ from that alone, re-run through the full engine, and judged on the last 30%, whi
 .\mmm.cmd research sweep --timeframes 5minute --max-combo 3
 ```
 
+`strategies.level_profile` in `settings.yaml` picks the support/resistance levels everything uses (live signals,
+paper trading, backtests): `core` (default) keeps PDH/PDL/PDC, PWH/PWL, the 15-minute opening range, the day's
+high/low, pivot + CPR + R1/S1, 100-point round numbers and the OI walls; `full` adds swing zones, R2/R3/S2/S3, the
+session open and confluence clusters. Compare both with `research sweep --levels core` and `--levels full`.
+
 **NSE daily files** (`mmm/data/nse.py`): delivery %, participant-wise F&O OI, F&O ban list, FII/DII cash flows,
 index members. They download at 18:30, again whenever the scheduler starts (a PC switched on late catches up the
 last 10 trading days), and by hand:

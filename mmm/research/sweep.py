@@ -103,6 +103,7 @@ class SweepConfig:
     min_test_trades: int = 40
     top_n: int = 10
     confirm_top: int = 3                 # best combinations re-run through the real engine (0 = skip)
+    level_profile: str | None = None     # "core" / "full"; None = settings.strategies.level_profile
 
 
 def split_sessions(bars: pd.DataFrame, dev_share: float) -> tuple[list[date], list[date]]:
@@ -161,9 +162,11 @@ def verdict(row: dict[str, Any], bar_t: float, cfg: SweepConfig) -> str:
     return "PROMISING: held up on test, but could still be luck"
 
 
-def confirm(bars: pd.DataFrame, row: dict[str, Any], dev_days: list[date], test_days: list[date], aux, workers: int) -> dict[str, Any]:
+def confirm(bars: pd.DataFrame, row: dict[str, Any], dev_days: list[date], test_days: list[date], aux, workers: int,
+            profile: str | None = None) -> dict[str, Any]:
     """Re-run a combination through the real engine (production mode: de-duplicated, one open trade)."""
-    c = BacktestConfig(setup_tf=row["timeframe"], strategies=row["members"], start=dev_days[0], end=test_days[-1])
+    c = BacktestConfig(setup_tf=row["timeframe"], strategies=row["members"], start=dev_days[0], end=test_days[-1],
+                       level_profile=profile)
     res = run_backtest(bars, c, research_mode=False, workers=workers, aux=aux)
     return {"dev": quick_stats(_period(res.trades, dev_days)), "test": quick_stats(_period(res.trades, test_days))}
 
@@ -188,13 +191,14 @@ def run(bars: pd.DataFrame | None = None, cfg: SweepConfig | None = None, worker
     if len(dev_days) < 20 or len(test_days) < 10:
         raise RuntimeError(f"not enough sessions ({len(dev_days)} development / {len(test_days)} test)")
     strategies = get_config().strategies.enabled
-    report: dict[str, Any] = {"generated_at": now_ist().isoformat(), "dev": [str(dev_days[0]), str(dev_days[-1]), len(dev_days)],
+    profile = cfg.level_profile or get_config().strategies.level_profile
+    report: dict[str, Any] = {"generated_at": now_ist().isoformat(), "level_profile": profile, "dev": [str(dev_days[0]), str(dev_days[-1]), len(dev_days)],
                               "test": [str(test_days[0]), str(test_days[-1]), len(test_days)], "config": cfg.__dict__ | {"timeframes": list(cfg.timeframes)},
                               "singles": [], "combos": {}, "tried": 0, "confirmed": []}
     all_combos: list[dict[str, Any]] = []
     for tf in cfg.timeframes:
-        echo(f"\n[{tf}] simulating {len(strategies)} strategies independently over {len(dev_days) + len(test_days)} sessions ...")
-        res = run_backtest(bars, BacktestConfig(setup_tf=tf, strategies=strategies, start=dev_days[0], end=test_days[-1]),
+        echo(f"\n[{tf}, {profile} levels] simulating {len(strategies)} strategies independently over {len(dev_days) + len(test_days)} sessions ...")
+        res = run_backtest(bars, BacktestConfig(setup_tf=tf, strategies=strategies, start=dev_days[0], end=test_days[-1], level_profile=profile),
                            research_mode=True, workers=workers, aux=aux, progress=progress)
         singles, combos, tried = evaluate_timeframe(res.trades, tf, dev_days, test_days, cfg)
         report["singles"] += singles
@@ -216,7 +220,7 @@ def run(bars: pd.DataFrame | None = None, cfg: SweepConfig | None = None, worker
     if cfg.confirm_top:
         for r in queue:
             echo(f"confirming {r['label']} @ {r['timeframe']} with the full engine ...")
-            r2 = dict(r) | confirm(bars, r, dev_days, test_days, aux, workers)
+            r2 = dict(r) | confirm(bars, r, dev_days, test_days, aux, workers, profile)
             r2["verdict"] = verdict(r2, bar_t, cfg)
             confirmed[(r["label"], r["timeframe"])] = r2
             report["confirmed"].append(r2)
@@ -279,7 +283,7 @@ def table_lines(rows: list[dict[str, Any]], with_tf: bool = False) -> list[str]:
 
 
 def markdown(r: dict[str, Any]) -> str:
-    lines = [f"# Strategy sweep {r['generated_at']}", "",
+    lines = [f"# Strategy sweep {r['generated_at']} ({r.get('level_profile', 'full')} levels)", "",
              (f"Development {r['dev'][0]} -> {r['dev'][1]} ({r['dev'][2]} sessions): used for ranking. "
               f"Test {r['test'][0]} -> {r['test'][1]} ({r['test'][2]} sessions): untouched until the end."), "",
              (f"{r['tried']} configurations tried; a development t-stat must exceed **{r['bonferroni_t']:.2f}** to beat luck "
@@ -303,7 +307,7 @@ def markdown(r: dict[str, Any]) -> str:
 def _save(report: dict[str, Any], out_dir: Path | None) -> dict[str, Any]:
     out_dir = out_dir or (paths.data_dir() / "reports")
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = now_ist().strftime("%Y%m%d_%H%M")
+    stamp = now_ist().strftime("%Y%m%d_%H%M") + f"_{report.get('level_profile', 'full')}"
     j, m = out_dir / f"sweep_{stamp}.json", out_dir / f"sweep_{stamp}.md"
     j.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     m.write_text(markdown(report), encoding="utf-8")

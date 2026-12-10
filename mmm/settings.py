@@ -171,6 +171,7 @@ class StrategiesCfg(BaseModel):
     context_timeframe: str = "15minute"
     trend_timeframe: str = "60minute"
     entry_timeframe: str = "minute"
+    level_profile: str = "full"          # "core": commonly watched levels only; "full": adds swing zones, R2/R3, confluence
 
 
 class RateLimitCfg(BaseModel):

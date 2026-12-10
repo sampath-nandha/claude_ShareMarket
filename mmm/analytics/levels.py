@@ -12,6 +12,18 @@ from mmm.analytics.structure import Swing
 from mmm.analytics.volatility import atr
 from mmm.timeutil import session_open
 
+# Level profiles. "core" keeps the levels intraday NIFTY option traders commonly watch: yesterday's and last week's
+# high/low/close, today's opening range and running high/low, the daily pivot with CPR and R1/S1, 100-point round
+# numbers (the heavy-OI strikes) and the option-chain OI walls. "full" adds algorithmic swing zones, R2/R3/S2/S3,
+# the session open and confluence clusters.
+LEVEL_PROFILES = ("core", "full")
+CORE_KINDS = frozenset({"PDH", "PDL", "PDC", "PWH", "PWL", "ORH", "ORL", "SH", "SL",
+                        "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC", "CPR_BC", "ROUND", "OI_R", "OI_S"})
+FULL_TARGET_KINDS = ("PDH", "PDL", "PWH", "PWL", "ZONE_R", "ZONE_S", "SH", "SL", "ORH", "ORL", "ROUND", "CONF_R", "CONF_S",
+                     "OI_R", "OI_S")
+CORE_TARGET_KINDS = ("PDH", "PDL", "PDC", "PWH", "PWL", "SH", "SL", "ORH", "ORL", "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC",
+                     "CPR_BC", "ROUND", "OI_R", "OI_S")
+
 
 @dataclass
 class Level:

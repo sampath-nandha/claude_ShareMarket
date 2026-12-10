@@ -47,6 +47,7 @@ class BacktestConfig:
     max_hold_bars: int = 120             # minutes
     allow_overlap: bool = False
     strategies: list[str] | None = None
+    level_profile: str | None = None     # None = settings.strategies.level_profile
 
 
 @dataclass
@@ -148,7 +149,8 @@ def _simulate(bars: pd.DataFrame, cfg: BacktestConfig, sessions: list[date], res
                 continue
             if not research_mode and open_trades and not cfg.allow_overlap:
                 continue
-            ctx = build_context(None, boundary.to_pydatetime(), setup_tf=cfg.setup_tf, cache=cache, aux=aux)
+            ctx = build_context(None, boundary.to_pydatetime(), setup_tf=cfg.setup_tf, cache=cache, aux=aux,
+                                level_profile=cfg.level_profile)
             if ctx is None:
                 continue
             cands = stage1(ctx, strategies, dedupe_candidates=not research_mode)

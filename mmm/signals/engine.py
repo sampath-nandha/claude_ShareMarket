@@ -18,7 +18,7 @@ import numpy as np
 
 from mmm.analytics.candles import MINUTES, completed_only, resample, session_slice
 from mmm.timeutil import IST, session_close
-from mmm.analytics.levels import Level, reference_levels, round_levels, swing_zones
+from mmm.analytics.levels import CORE_KINDS, CORE_TARGET_KINDS, FULL_TARGET_KINDS, Level, reference_levels, round_levels, swing_zones
 from mmm.analytics.opening import gap_with_fill, initial_balance, opening_type
 from mmm.analytics.pivots import cluster_levels, confluence, cpr, pivot_levels
 from mmm.analytics.regime import classify_regime
@@ -115,11 +115,12 @@ class LazyExtras(dict):
 
 def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: str | None = None,
                   context_tf: str | None = None, trend_tf: str | None = None, cache: FrameCache | None = None,
-                  aux: Any = None) -> StrategyContext | None:
+                  aux: Any = None, level_profile: str | None = None) -> StrategyContext | None:
     """Build a StrategyContext strictly from 1-minute bars with ts < as_of (no look-ahead).
 
     Pass a FrameCache (built once over the full series) for backtests; `minute_bars` may then be None.
     `aux` (mmm.signals.auxdata.AuxData) adds futures-basis and option-OI state to `ctx.extras` when that data exists.
+    `level_profile` ("core" / "full", default from settings) chooses which support/resistance levels exist.
     """
     cfg = get_config().strategies
     setup_tf = setup_tf or cfg.setup_timeframe
@@ -162,13 +163,22 @@ def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: s
     t_struct = classify_structure(trend, t_sw, atr_value=t_atr) if len(trend) > 10 else c_struct
     regime = classify_regime(context, c_struct)
     today = as_of.date()
+    profile = level_profile or cfg.level_profile
     levels: list[Level] = reference_levels(daily, intraday_today, today)
-    levels += swing_zones(setup, s_sw, len(setup) - 1, tf=setup_tf, atr_value=a)
-    levels += swing_zones(context, c_sw, len(context) - 1, tf=context_tf, atr_value=c_atr)
-    levels += round_levels(float(setup["close"].iloc[-1]))
-    levels += pivot_levels(daily)
-    clusters = confluence(levels, a)
-    levels += cluster_levels(clusters, float(setup["close"].iloc[-1]))
+    if profile == "core":
+        levels += round_levels(float(setup["close"].iloc[-1]))
+        levels += pivot_levels(daily)
+        levels = [lv for lv in levels if lv.kind in CORE_KINDS]
+        clusters: list = []
+        target_kinds = CORE_TARGET_KINDS
+    else:
+        levels += swing_zones(setup, s_sw, len(setup) - 1, tf=setup_tf, atr_value=a)
+        levels += swing_zones(context, c_sw, len(context) - 1, tf=context_tf, atr_value=c_atr)
+        levels += round_levels(float(setup["close"].iloc[-1]))
+        levels += pivot_levels(daily)
+        clusters = confluence(levels, a)
+        levels += cluster_levels(clusters, float(setup["close"].iloc[-1]))
+        target_kinds = FULL_TARGET_KINDS
     extras = LazyExtras({
         "cpr": lambda: cpr(daily), "clusters": lambda: clusters, "gap": lambda: gap_with_fill(intraday_today, daily),
         "open15": lambda: opening_type(intraday_today, 15, as_of), "open30": lambda: opening_type(intraday_today, 30, as_of),
@@ -178,6 +188,7 @@ def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: s
         as_of=as_of, today=today, setup=setup, setup_tf=setup_tf, setup_swings=s_sw, setup_structure=s_struct,
         context=context, context_structure=c_struct, trend=trend, trend_structure=t_struct, regime=regime, atr=a,
         levels=levels, daily=daily, intraday_today=intraday_today, anatomy=candle_anatomy(setup.iloc[-80:]), extras=extras,
+        target_kinds=target_kinds,
     )
     if aux is not None:
         aux.enrich(ctx)
