@@ -469,6 +469,59 @@ def research_run(train_days: int = 120, test_days: int = 30, holdout_days: int =
         research_features(train_days=train_days, holdout_days=holdout_days, days=days, min_events=100, workers=w)
 
 
+@research_app.command("sweep")
+def research_sweep(timeframes: str = typer.Option("3minute,5minute,15minute", help="Setup timeframes, comma-separated"),
+                   max_combo: int = typer.Option(4, help="Largest combination size to try"),
+                   dev_share: float = typer.Option(0.7, help="Share of sessions used for ranking; the rest is the untouched test"),
+                   confirm_top: int = typer.Option(3, help="Best combinations re-run through the full engine (0 = skip)"),
+                   days: int = typer.Option(0, help="Only use the last N calendar days of history (0 = all)"),
+                   workers: int = typer.Option(0, help="Parallel processes (0 = CPU count - 1, max 8)")) -> None:
+    """Every PA strategy alone and in combinations (up to --max-combo), at 3/5/15-minute setups.
+
+    Ranks on the first 70% of history, then checks the choices on the last 30% that played no part in choosing.
+    Takes roughly 15-30 minutes for 5 years on 8 cores. Writes reports/sweep_*.md and .json."""
+    from mmm.backtest.engine import default_workers
+    from mmm.research import sweep
+    from mmm.research.report import load_index_minutes
+
+    w = workers or default_workers()
+    cfg = sweep.SweepConfig(timeframes=tuple(x.strip() for x in timeframes.split(",") if x.strip()), max_combo=max_combo,
+                            dev_share=dev_share, confirm_top=confirm_top)
+    bars = load_index_minutes(days or None)
+
+    def _progress(done: int, total: int, trades: int) -> None:
+        typer.echo(f"  sessions ~{done}/{total} · trades {trades}")
+
+    r = sweep.run(bars, cfg, workers=w, progress=_progress, echo=typer.echo)
+    typer.echo(f"\nDevelopment {r['dev'][0]}..{r['dev'][1]} ({r['dev'][2]} sessions) | test {r['test'][0]}..{r['test'][1]} ({r['test'][2]} sessions)")
+    typer.echo(f"{r['tried']} configurations tried; development t must exceed {r['bonferroni_t']:.2f} to beat luck\n")
+    typer.echo("EACH STRATEGY ALONE (Rs/trade = average net per trade, one lot)")
+    typer.echo(f"  {'TF':4s} {'strategy':9s} {'dev n':>6s} {'win':>6s} {'Rs/tr':>7s} {'PF':>5s} | {'test n':>6s} {'win':>6s} {'Rs/tr':>7s} {'PF':>5s}  verdict")
+
+    def _line(x: dict, label_w: int = 9) -> str:
+        d, t = x["dev"], x["test"]
+        f = sweep._f
+        return (f"  {x['timeframe'].replace('minute', 'm'):4s} {x['label']:{label_w}s} {d['n']:>6d} {f(d['win_rate'], 'pct'):>6s} {f(d['expectancy'], 'rs'):>7s} "
+                f"{f(d['pf'], 'x'):>5s} | {t['n']:>6d} {f(t['win_rate'], 'pct'):>6s} {f(t['expectancy'], 'rs'):>7s} {f(t['pf'], 'x'):>5s}  {x['verdict']}")
+
+    for x in r["singles"]:
+        typer.echo(_line(x))
+    typer.echo("\nBEST COMBINATIONS (ranked on development only; one position at a time)")
+    for tf, rows in r["combos"].items():
+        if not rows:
+            typer.echo(f"  {tf.replace('minute', 'm'):4s} none profitable in development with enough trades")
+        for x in rows[:5]:
+            typer.echo(_line(x, 20))
+    if r.get("picks"):
+        typer.echo("\nTHE TWO PICKS (chosen on development only, full-engine figures; the test columns are the verdict)")
+        for x in r["picks"]:
+            typer.echo(_line(x, 20) + f"   <- {x['pick']}")
+    typer.echo("\nRECOMMENDATION:")
+    for part in r["recommendation"].split(" | "):
+        typer.echo(f"  {part}")
+    typer.echo("report: " + ", ".join(r["paths"]))
+
+
 @research_app.command("features")
 def research_features(train_days: int = 120, holdout_days: int = 60,
                       days: int = typer.Option(0, help="Only use the last N calendar days of history (0 = all)"),

@@ -109,6 +109,15 @@ option chain snapshots every minute into the `option_chain_x` partition, 16:00 c
 Analytics and signals still run on NIFTY only; BANKNIFTY analytics and shadow signals follow once about a month of
 option data exists.
 
+**Strategy sweep** (`mmm/research/sweep.py`): every PA strategy alone and in combinations of up to 4, at 3, 5 and
+15-minute setups. The first 70% of history ranks them; the best single strategy and the best combination are fixed
+from that alone, re-run through the full engine, and judged on the last 30%, which played no part in choosing.
+
+```powershell
+.\mmm.cmd research sweep                         # ~15-30 min for 5 years on 8 cores; writes reports\sweep_*.md
+.\mmm.cmd research sweep --timeframes 5minute --max-combo 3
+```
+
 **NSE daily files** (`mmm/data/nse.py`): delivery %, participant-wise F&O OI, F&O ban list, FII/DII cash flows,
 index members. They download at 18:30, again whenever the scheduler starts (a PC switched on late catches up the
 last 10 trading days), and by hand:
