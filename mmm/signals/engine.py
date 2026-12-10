@@ -18,7 +18,19 @@ import numpy as np
 
 from mmm.analytics.candles import MINUTES, completed_only, resample, session_slice
 from mmm.timeutil import IST, session_close
-from mmm.analytics.levels import CORE_KINDS, CORE_TARGET_KINDS, FULL_TARGET_KINDS, Level, reference_levels, round_levels, swing_zones
+from mmm.analytics.levels import (
+    CORE_KINDS,
+    CORE_TARGET_KINDS,
+    FOCUS_ALL_KINDS,
+    FOCUS_KINDS,
+    FOCUS_TARGET_KINDS,
+    FULL_TARGET_KINDS,
+    Level,
+    merge_levels,
+    reference_levels,
+    round_levels,
+    swing_zones,
+)
 from mmm.analytics.opening import gap_with_fill, initial_balance, opening_type
 from mmm.analytics.pivots import cluster_levels, confluence, cpr, pivot_levels
 from mmm.analytics.regime import classify_regime
@@ -165,10 +177,15 @@ def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: s
     today = as_of.date()
     profile = level_profile or cfg.level_profile
     levels: list[Level] = reference_levels(daily, intraday_today, today)
-    if profile == "core":
+    if profile == "focus":
+        levels += pivot_levels(daily)
+        levels = [lv for lv in levels if lv.kind in FOCUS_KINDS]
+        clusters: list = []
+        target_kinds = FOCUS_TARGET_KINDS
+    elif profile == "core":
         levels += pivot_levels(daily)
         levels = [lv for lv in levels if lv.kind in CORE_KINDS]
-        clusters: list = []
+        clusters = []
         target_kinds = CORE_TARGET_KINDS
     else:
         levels += swing_zones(setup, s_sw, len(setup) - 1, tf=setup_tf, atr_value=a)
@@ -190,7 +207,10 @@ def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: s
         target_kinds=target_kinds,
     )
     if aux is not None:
-        aux.enrich(ctx)
+        aux.enrich(ctx)                       # adds yesterday's VWAP and the OI walls where that data exists
+    if profile == "focus":
+        ctx.levels = merge_levels([lv for lv in ctx.levels if lv.kind in FOCUS_KINDS], cfg.level_merge_points)
+        ctx.level_kinds = FOCUS_ALL_KINDS
     return ctx
 
 

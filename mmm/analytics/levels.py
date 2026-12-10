@@ -16,7 +16,13 @@ from mmm.timeutil import session_open
 # closing VWAP, last week's high/low, today's opening range and running high/low, the daily pivot with CPR and R1/S1,
 # and the option-chain OI walls. "full" adds 100-point round numbers, algorithmic swing zones, R2/R3/S2/S3, the
 # session open and confluence clusters.
-LEVEL_PROFILES = ("core", "full")
+LEVEL_PROFILES = ("focus", "core", "full")
+# "focus": a short list chosen by the user - yesterday's closing VWAP, the 15-minute opening range, today's high/low,
+# pivot P/R1/S1, CPR TC/BC and the OI walls - with levels closer than `strategies.level_merge_points` merged into one
+# (kind MERGED, tags = the member kinds). Every strategy may use every focus level (StrategyContext.level_kinds).
+FOCUS_KINDS = frozenset({"PDVWAP", "ORH", "ORL", "SH", "SL", "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC", "CPR_BC", "OI_R", "OI_S"})
+FOCUS_ALL_KINDS = FOCUS_KINDS | {"MERGED"}
+FOCUS_TARGET_KINDS = tuple(sorted(FOCUS_ALL_KINDS))
 CORE_KINDS = frozenset({"PDH", "PDL", "PDC", "PDVWAP", "PWH", "PWL", "ORH", "ORL", "SH", "SL",
                         "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC", "CPR_BC", "OI_R", "OI_S"})
 FULL_TARGET_KINDS = ("PDH", "PDL", "PWH", "PWL", "ZONE_R", "ZONE_S", "SH", "SL", "ORH", "ORL", "ROUND", "CONF_R", "CONF_S",
@@ -64,6 +70,36 @@ def reference_levels(daily: pd.DataFrame, intraday_today: pd.DataFrame, today: d
         if not orng.empty and intraday_today["ts"].iloc[-1] >= o + timedelta(minutes=or_minutes):
             out.append(Level(float(orng["high"].max()), "ORH", f"OR{or_minutes}", 60))
             out.append(Level(float(orng["low"].min()), "ORL", f"OR{or_minutes}", 60))
+    return out
+
+
+def merge_levels(levels: list[Level], within: float = 10.0) -> list[Level]:
+    """Merge levels closer than `within` index points into one.
+
+    Levels are taken in price order; a level joins the current group when it is within `within` points of the group's
+    average price. A group of one keeps its own kind; a larger group becomes kind MERGED at the average price, with
+    the member kinds as tags and a strength of the strongest member + 10 per extra member (capped at 95).
+    """
+    out: list[Level] = []
+    group: list[Level] = []
+
+    def flush() -> None:
+        if not group:
+            return
+        if len(group) == 1:
+            out.append(group[0])
+        else:
+            out.append(Level(float(np.mean([g.price for g in group])), "MERGED", "merged",
+                             float(min(95.0, max(g.strength for g in group) + 10 * (len(group) - 1))),
+                             sum(g.touches for g in group), max((g.last_touch for g in group if g.last_touch), default=None),
+                             tags=sorted(g.kind for g in group)))
+
+    for lv in sorted(levels, key=lambda x: x.price):
+        if group and abs(lv.price - float(np.mean([g.price for g in group]))) > within:
+            flush()
+            group = []
+        group.append(lv)
+    flush()
     return out
 
 

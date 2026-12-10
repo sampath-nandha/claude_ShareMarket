@@ -1,5 +1,7 @@
 """Level profiles: "core" keeps only the commonly watched levels; "full" is the original set."""
 
+import itertools
+
 from mmm.analytics.levels import CORE_KINDS, CORE_TARGET_KINDS
 from mmm.demo import demo_minute_bars
 from mmm.signals.engine import build_context
@@ -83,3 +85,26 @@ def test_yesterdays_vwap_joins_the_levels_from_the_previous_session_only():
     aux.enrich(later)
     assert later.levels == []                       # no VWAP for 9 Dec in the table: nothing is guessed
     assert aux.slice(date(2026, 12, 9), date(2026, 12, 9)).coverage()["vwap_days"] == 1
+
+
+def test_merge_levels_within_ten_points():
+    from mmm.analytics.levels import Level, merge_levels
+
+    lv = [Level(26000, "PIV_P", "day", 55), Level(26006, "CPR_TC", "day", 50), Level(26009, "ORH", "OR15", 60),
+          Level(26030, "PDVWAP", "day", 65), Level(26100, "OI_R", "options", 70)]
+    out = merge_levels(lv, 10)
+    assert [(round(x.price, 1), x.kind) for x in out] == [(26005.0, "MERGED"), (26030.0, "PDVWAP"), (26100.0, "OI_R")]
+    assert out[0].tags == ["CPR_TC", "ORH", "PIV_P"] and out[0].strength == 80
+
+
+def test_focus_profile_levels_and_strategy_access():
+    from mmm.analytics.levels import FOCUS_ALL_KINDS, Level
+
+    ctx = _ctx("focus")
+    kinds = {lv.kind for lv in ctx.levels}
+    assert kinds <= FOCUS_ALL_KINDS and not kinds & {"PDH", "PDL", "PDC", "PWH", "PWL", "ROUND", "PIV_R2"}
+    prices = sorted(lv.price for lv in ctx.levels)
+    assert all(b - a > 0 for a, b in itertools.pairwise(prices))
+    # under focus a strategy asking for e.g. previous-day levels gets every focus level instead
+    assert ctx.accepts(Level(1, "PIV_R1"), ("PDH", "PDL")) and ctx.accepts(Level(1, "MERGED"), ("ORH",))
+    assert not _ctx("core").accepts(Level(1, "PIV_R1"), ("PDH", "PDL"))

@@ -29,7 +29,7 @@ class SRRejection(Strategy):
         an, bar = ana.iloc[-1], df.iloc[-1]
         if an["range"] < 0.7 * a:
             return None
-        zones = [lv for lv in ctx.levels if lv.kind in HARD or (lv.kind.startswith(("ZONE", "OI_")) and lv.strength >= 60)]
+        zones = [lv for lv in ctx.levels if ctx.accepts(lv, HARD) or (lv.kind.startswith(("ZONE", "OI_")) and lv.strength >= 60)]
         prev = df.iloc[-3:-1]
         for lv in sorted(zones, key=lambda x: -x.strength):
             Z = lv.price

@@ -31,7 +31,7 @@ class FalseBreakout(Strategy):
         win = df.iloc[-3:]
         if an["range"] < 0.6 * a:
             return None
-        levels = [lv for lv in ctx.levels if lv.kind in LEVEL_KINDS and (not lv.kind.startswith("ZONE") or lv.strength >= 50)]
+        levels = [lv for lv in ctx.levels if ctx.accepts(lv, LEVEL_KINDS) and (not lv.kind.startswith("ZONE") or lv.strength >= 50)]
         for lv in sorted(levels, key=lambda x: -x.strength):
             L = lv.price
             # failed upside break -> bearish

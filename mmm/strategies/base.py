@@ -41,6 +41,11 @@ class StrategyContext:
     extras: dict = field(default_factory=dict)
     anatomy: pd.DataFrame | None = None       # candle_anatomy(setup), computed once per context
     target_kinds: tuple[str, ...] | None = None   # level kinds usable as targets (set by the level profile)
+    level_kinds: frozenset[str] | None = None     # focus profile: these kinds count wherever a strategy asks for a level
+
+    def accepts(self, lv: Level, kinds: tuple[str, ...]) -> bool:
+        """Is `lv` one of `kinds` - or, under the focus profile, any level of the profile?"""
+        return lv.kind in kinds or (self.level_kinds is not None and lv.kind in self.level_kinds)
 
     @property
     def close(self) -> float:
@@ -52,12 +57,12 @@ class StrategyContext:
 
     def nearest_above(self, price: float | None = None, kinds: tuple[str, ...] | None = None) -> Level | None:
         price = self.close if price is None else price
-        c = [lv for lv in self.levels if lv.price > price and (kinds is None or lv.kind in kinds)]
+        c = [lv for lv in self.levels if lv.price > price and (kinds is None or self.accepts(lv, kinds))]
         return min(c, key=lambda lv: lv.price) if c else None
 
     def nearest_below(self, price: float | None = None, kinds: tuple[str, ...] | None = None) -> Level | None:
         price = self.close if price is None else price
-        c = [lv for lv in self.levels if lv.price <= price and (kinds is None or lv.kind in kinds)]
+        c = [lv for lv in self.levels if lv.price <= price and (kinds is None or self.accepts(lv, kinds))]
         return max(c, key=lambda lv: lv.price) if c else None
 
 

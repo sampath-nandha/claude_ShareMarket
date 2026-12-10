@@ -81,6 +81,10 @@ class AuxData:
             v = self.vwap[(self.vwap["session"] >= lo - timedelta(days=10)) & (self.vwap["session"] <= hi)]
         return AuxData(b, c, v)
 
+    def sessions_with(self) -> dict[str, set]:
+        """The sessions that have yesterday's VWAP ("vwap") and option-chain OI ("chain")."""
+        return {"vwap": set(self._vwap), "chain": set(self.chain.days) if self.chain is not None else set()}
+
     def coverage(self) -> dict[str, Any]:
         return {"vwap_days": len(self._vwap), "basis_days": len(self._b_days), "basis_first": str(min(self._b_days)) if self._b_days else None,
                 "basis_last": str(max(self._b_days)) if self._b_days else None,

@@ -474,7 +474,7 @@ def research_sweep(timeframes: str = typer.Option("3minute,5minute,15minute", he
                    max_combo: int = typer.Option(4, help="Largest combination size to try"),
                    dev_share: float = typer.Option(0.7, help="Share of sessions used for ranking; the rest is the untouched test"),
                    confirm_top: int = typer.Option(3, help="Best combinations re-run through the full engine (0 = skip)"),
-                   levels: str = typer.Option("", help="Level profile: core or full (default: settings.strategies.level_profile)"),
+                   levels: str = typer.Option("", help="Level profile: focus, core or full (default: settings.strategies.level_profile)"),
                    days: int = typer.Option(0, help="Only use the last N calendar days of history (0 = all)"),
                    workers: int = typer.Option(0, help="Parallel processes (0 = CPU count - 1, max 8)")) -> None:
     """Every PA strategy alone and in combinations (up to --max-combo), at 3/5/15-minute setups.
@@ -488,8 +488,8 @@ def research_sweep(timeframes: str = typer.Option("3minute,5minute,15minute", he
     w = workers or default_workers()
     cfg = sweep.SweepConfig(timeframes=tuple(x.strip() for x in timeframes.split(",") if x.strip()), max_combo=max_combo,
                             dev_share=dev_share, confirm_top=confirm_top, level_profile=levels or None)
-    if levels and levels not in ("core", "full"):
-        raise typer.BadParameter("--levels must be core or full")
+    if levels and levels not in ("focus", "core", "full"):
+        raise typer.BadParameter("--levels must be focus, core or full")
     bars = load_index_minutes(days or None)
 
     def _progress(done: int, total: int, trades: int) -> None:
@@ -520,6 +520,15 @@ def research_sweep(timeframes: str = typer.Option("3minute,5minute,15minute", he
         typer.echo("\nTHE TWO PICKS (chosen on development only, full-engine figures; the test columns are the verdict)")
         for x in r["picks"]:
             typer.echo(_line(x, 20) + f"   <- {x['pick']}")
+    if r.get("data_notes") or r.get("thin"):
+        typer.echo("\nNOT ENOUGH DATA")
+        for n in r.get("data_notes", []):
+            typer.echo(f"  {n}")
+        for tf in cfg.timeframes:
+            thin = [x for x in r.get("thin", []) if x["timeframe"] == tf]
+            if thin:
+                typer.echo(f"  {tf.replace('minute', 'm'):4s} too few trades (dev/test): "
+                           + ", ".join(f"{x['label']} {x['dev_n']}/{x['test_n']}" for x in thin))
     typer.echo("\nRECOMMENDATION:")
     for part in r["recommendation"].split(" | "):
         typer.echo(f"  {part}")

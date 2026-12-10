@@ -123,7 +123,11 @@ paper trading, backtests): `core` (default) keeps PDH/PDL/PDC, yesterday's closi
 opening range, the day's high/low, pivot + CPR + R1/S1 and the OI walls; `full` adds 100-point round numbers, swing
 zones, R2/R3/S2/S3, the session open and confluence clusters. The NIFTY index has no volume, so yesterday's VWAP is
 computed from near-month futures minutes and shifted by the closing futures premium; it exists only for days with
-futures history (`mmm data probe-continuous` / `backfill-futures-continuous` can add years of it). Compare both with `research sweep --levels core` and `--levels full`.
+futures history (`mmm data probe-continuous` / `backfill-futures-continuous` can add years of it).
+`focus` is a shorter list: yesterday's closing VWAP, the opening range, the day's high/low, pivot P/R1/S1, CPR and
+the OI walls, with levels closer than `strategies.level_merge_points` (10) merged into one; under `focus` every
+level-based strategy may use any of those levels. Try it with `research sweep --levels focus --timeframes
+5minute,15minute --max-combo 2`. Compare both with `research sweep --levels core` and `--levels full`.
 
 **NSE daily files** (`mmm/data/nse.py`): delivery %, participant-wise F&O OI, F&O ban list, FII/DII cash flows,
 index members. They download at 18:30, again whenever the scheduler starts (a PC switched on late catches up the

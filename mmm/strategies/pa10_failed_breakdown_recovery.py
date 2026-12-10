@@ -31,7 +31,7 @@ class FailedBreakdownRecovery(Strategy):
         ema20 = float(df["close"].ewm(span=20, adjust=False).mean().iloc[-1])
         if an["close_loc"] < 0.6 or bar["close"] <= ema20:
             return None
-        levels = [lv for lv in ctx.levels if lv.kind in SUPPORT_KINDS and (not lv.kind.startswith("ZONE") or lv.strength >= 50) and lv.price < bar["close"]]
+        levels = [lv for lv in ctx.levels if ctx.accepts(lv, SUPPORT_KINDS) and (not lv.kind.startswith("ZONE") or lv.strength >= 50) and lv.price < bar["close"]]
         for lv in sorted(levels, key=lambda x: -x.strength):
             L = lv.price
             if bar["close"] < L + 0.1 * a:

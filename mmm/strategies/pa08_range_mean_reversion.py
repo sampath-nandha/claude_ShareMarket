@@ -25,8 +25,11 @@ class RangeMeanReversion(Strategy):
         box = detect_box(ctx.setup, min_bars=12, max_bars=80, max_width_atr=3.5)
         if box is not None and box.width_atr >= 1.0:
             return box.high, box.low
-        res = [lv for lv in ctx.levels if lv.kind == "ZONE_R" and lv.strength >= 55 and lv.price - ctx.close <= 4 * ctx.atr]
-        sup = [lv for lv in ctx.levels if lv.kind == "ZONE_S" and lv.strength >= 55 and ctx.close - lv.price <= 4 * ctx.atr]
+        def strong(lv) -> bool:
+            return not lv.kind.startswith("ZONE") or lv.strength >= 55
+
+        res = [lv for lv in ctx.levels if ctx.accepts(lv, ("ZONE_R",)) and strong(lv) and 0 < lv.price - ctx.close <= 4 * ctx.atr]
+        sup = [lv for lv in ctx.levels if ctx.accepts(lv, ("ZONE_S",)) and strong(lv) and 0 < ctx.close - lv.price <= 4 * ctx.atr]
         if res and sup:
             r, s = max(res, key=lambda x: x.strength), max(sup, key=lambda x: x.strength)
             if r.price - s.price >= 1.0 * ctx.atr:

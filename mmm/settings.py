@@ -171,7 +171,8 @@ class StrategiesCfg(BaseModel):
     context_timeframe: str = "15minute"
     trend_timeframe: str = "60minute"
     entry_timeframe: str = "minute"
-    level_profile: str = "full"          # "core": commonly watched levels only; "full": adds swing zones, R2/R3, confluence
+    level_profile: str = "full"          # "focus" / "core" / "full" - see mmm.analytics.levels
+    level_merge_points: float = 10.0     # focus profile: levels closer than this (index points) merge into one
 
 
 class RateLimitCfg(BaseModel):

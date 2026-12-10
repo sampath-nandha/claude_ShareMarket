@@ -196,6 +196,7 @@ def run(bars: pd.DataFrame | None = None, cfg: SweepConfig | None = None, worker
     dev_days, test_days = split_sessions(bars, cfg.dev_share)
     if len(dev_days) < 20 or len(test_days) < 10:
         raise RuntimeError(f"not enough sessions ({len(dev_days)} development / {len(test_days)} test)")
+    data_notes = coverage_notes(aux, dev_days, test_days)
     strategies = get_config().strategies.enabled
     profile = cfg.level_profile or get_config().strategies.level_profile
     report: dict[str, Any] = {"generated_at": now_ist().isoformat(), "level_profile": profile, "dev": [str(dev_days[0]), str(dev_days[-1]), len(dev_days)],
@@ -232,9 +233,26 @@ def run(bars: pd.DataFrame | None = None, cfg: SweepConfig | None = None, worker
             report["confirmed"].append(r2)
     report["picks"] = [dict(confirmed.get((r["label"], r["timeframe"]), r), pick=name)
                        for name, r in (("best single strategy", best_single), ("best combination", best_combo)) if r is not None]
+    report["data_notes"] = data_notes
+    report["thin"] = [{"timeframe": r["timeframe"], "label": r["label"], "dev_n": r["dev"]["n"], "test_n": r["test"]["n"]}
+                      for r in report["singles"] if r["dev"]["n"] < cfg.min_dev_trades_single or r["test"]["n"] < cfg.min_test_trades]
     report["recommendation"] = recommend(report)
     report["elapsed_s"] = round(time.monotonic() - t0)
     return _save(report, out_dir)
+
+
+def coverage_notes(aux, dev_days: list[date], test_days: list[date]) -> list[str]:
+    """Which data-dependent levels exist in each period: a level missing from development cannot shape the ranking."""
+    if aux is None:
+        return ["No futures or option-chain history: yesterday's VWAP and the OI walls are absent from the whole run."]
+    out = []
+    sw = aux.sessions_with()
+    for key, label in (("vwap", "yesterday's VWAP"), ("chain", "option OI walls")):
+        dv, tv = sum(d in sw[key] for d in dev_days), sum(d in sw[key] for d in test_days)
+        if dv < len(dev_days) * 0.9 or tv < len(test_days) * 0.9:
+            out.append(f"{label}: data on {dv} of {len(dev_days)} development and {tv} of {len(test_days)} test sessions - "
+                       "on other days strategies trade without it" + (", so it cannot influence the ranking" if dv == 0 else ""))
+    return out
 
 
 def recommend(report: dict[str, Any]) -> str:
@@ -251,8 +269,12 @@ def recommend(report: dict[str, Any]) -> str:
         parts.append(f"{p['pick']}: {p['label']} @ {p['timeframe']} ({perf}) -> {p['verdict']}")
         if p["verdict"].startswith(("STRONG", "PROMISING")):
             good.append(p)
+    thin = [p for p in picks if p["verdict"] in ("TOO FEW TEST TRADES", "NO DEVELOPMENT DATA")]
     if good:
         tail = "Next step: forward paper trading of that configuration only - never real money from a backtest alone."
+    elif thin:
+        tail = ("NOT ENOUGH DATA to judge " + ", ".join(f"{p['label']} @ {p['timeframe']}" for p in thin) +
+                ": collect more trades (forward paper trading or more history) before deciding. Nothing proven yet.")
     else:
         tail = "Neither pick held up on data it had not seen: no edge found. Nothing to paper-trade."
     return " | ".join(parts) + ". " + tail
@@ -294,7 +316,11 @@ def markdown(r: dict[str, Any]) -> str:
               f"Test {r['test'][0]} -> {r['test'][1]} ({r['test'][2]} sessions): untouched until the end."), "",
              (f"{r['tried']} configurations tried; a development t-stat must exceed **{r['bonferroni_t']:.2f}** to beat luck "
               "(Bonferroni, one-sided 5%). P&L: index-point proxy after costs and slippage, one lot."), "",
-             f"**Recommendation:** {r['recommendation']}", "", "## Each strategy alone", ""]
+             f"**Recommendation:** {r['recommendation']}", ""]
+    if r.get("data_notes") or r.get("thin"):
+        lines += ["## Not enough data", "", *[f"- {n}" for n in r.get("data_notes", [])],
+                  *[f"- {x['label']} @ {x['timeframe']}: {x['dev_n']} development / {x['test_n']} test trades" for x in r.get("thin", [])], ""]
+    lines += ["## Each strategy alone", ""]
     for tf in r["config"]["timeframes"]:
         rows = [x for x in r["singles"] if x["timeframe"] == tf]
         lines += [f"### {tf}", "", *table_lines(rows), ""]

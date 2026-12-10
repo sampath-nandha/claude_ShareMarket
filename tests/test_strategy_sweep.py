@@ -104,3 +104,17 @@ def test_verdict_needs_development_profit_and_a_real_test_margin():
     assert sweep.verdict({"dev": {"n": 0, "expectancy": None, "pf": None, "t": None}, "test": good_test}, 4.0, cfg) == "NO DEVELOPMENT DATA"
     flat = {"n": 100, "expectancy": 1.0, "pf": 1.0, "t": 0.01}
     assert sweep.verdict({"dev": {"n": 300, "expectancy": 50.0, "pf": 1.1, "t": 1.5}, "test": flat}, 4.0, cfg) == "FAILED ON TEST"
+
+
+def test_not_enough_data_is_called_out():
+    from types import SimpleNamespace
+
+    dev = [date(2025, 1, 1) + timedelta(days=i) for i in range(100)]
+    test = [date(2025, 6, 1) + timedelta(days=i) for i in range(40)]
+    aux = SimpleNamespace(sessions_with=lambda: {"vwap": set(test[-20:]), "chain": set(dev) | set(test)})
+    notes = sweep.coverage_notes(aux, dev, test)
+    assert len(notes) == 1 and "VWAP" in notes[0] and "0 of 100 development" in notes[0] and "cannot influence" in notes[0]
+    assert "absent" in sweep.coverage_notes(None, dev, test)[0]
+    thin_pick = {"pick": "best single strategy", "label": "PA04", "timeframe": "15minute", "verdict": "TOO FEW TEST TRADES",
+                 "test": {"n": 12, "win_rate": 0.5, "expectancy": 10.0, "pf": 1.1}}
+    assert "NOT ENOUGH DATA to judge PA04 @ 15minute" in sweep.recommend({"picks": [thin_pick]})
