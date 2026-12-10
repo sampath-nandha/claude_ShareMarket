@@ -44,6 +44,7 @@ from mmm.timeutil import now_ist
 log = structlog.get_logger(__name__)
 
 TIMEFRAMES = ["3minute", "5minute", "15minute"]
+MIN_TEST_PF = 1.05                       # a test profit factor of 1.00 is break-even, not "held up"
 
 
 # --- metrics (fast; called thousands of times) ---------------------------------------------------------------------
@@ -146,9 +147,13 @@ def evaluate_timeframe(trades: pd.DataFrame, tf: str, dev_days: list[date], test
 
 def verdict(row: dict[str, Any], bar_t: float, cfg: SweepConfig) -> str:
     d, t = row["dev"], row["test"]
+    if d["n"] == 0:
+        return "NO DEVELOPMENT DATA"
+    if (d["expectancy"] or 0) <= 0 or (d["pf"] or 0) <= 1:
+        return "LOST IN DEVELOPMENT"           # a later good patch is not a reason to trust it
     if t["n"] < cfg.min_test_trades:
         return "TOO FEW TEST TRADES"
-    test_ok = (t["expectancy"] or 0) > 0 and (t["pf"] or 0) > 1
+    test_ok = (t["expectancy"] or 0) > 0 and (t["pf"] or 0) > MIN_TEST_PF
     if not test_ok:
         return "FAILED ON TEST"
     if (d["t"] or 0) >= bar_t and (t["t"] or 0) >= 2:

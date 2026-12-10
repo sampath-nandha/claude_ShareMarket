@@ -95,3 +95,12 @@ def test_recommends_a_pick_that_holds_up(tmp_path, monkeypatch):
     r = sweep.run(bars, cfg, use_aux=False, echo=lambda *_: None, out_dir=tmp_path)
     assert r["picks"][0]["label"] == "GOOD" and "best single strategy: GOOD @ 5minute" in r["recommendation"]
     assert "forward paper trading" in r["recommendation"]
+
+
+def test_verdict_needs_development_profit_and_a_real_test_margin():
+    cfg = sweep.SweepConfig(min_test_trades=20)
+    good_test = {"n": 50, "expectancy": 262.0, "pf": 1.24, "t": 1.0}
+    assert sweep.verdict({"dev": {"n": 91, "expectancy": -814.0, "pf": 0.43, "t": -3.0}, "test": good_test}, 4.0, cfg) == "LOST IN DEVELOPMENT"
+    assert sweep.verdict({"dev": {"n": 0, "expectancy": None, "pf": None, "t": None}, "test": good_test}, 4.0, cfg) == "NO DEVELOPMENT DATA"
+    flat = {"n": 100, "expectancy": 1.0, "pf": 1.0, "t": 0.01}
+    assert sweep.verdict({"dev": {"n": 300, "expectancy": 50.0, "pf": 1.1, "t": 1.5}, "test": flat}, 4.0, cfg) == "FAILED ON TEST"
