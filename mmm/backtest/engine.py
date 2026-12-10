@@ -48,6 +48,7 @@ class BacktestConfig:
     allow_overlap: bool = False
     strategies: list[str] | None = None
     level_profile: str | None = None     # None = settings.strategies.level_profile
+    near_points: float = 10.0            # levels within this many index points of the fill are recorded on the trade
 
 
 @dataclass
@@ -70,6 +71,7 @@ class Trade:
     bars_held: int = 0
     pa_score: float = 0.0
     coincident: str = ""
+    levels_near: str = ""               # level kinds within near_points of the fill (a MERGED level counts as its members)
 
     def to_row(self, cfg: BacktestConfig) -> dict:
         d = 1 if self.direction == "BULLISH" else -1
@@ -83,6 +85,7 @@ class Trade:
             "mfe": self.mfe, "mae": self.mae, "bars_held": self.bars_held, "regime": self.regime, "trigger": self.trigger,
             "session": self.entry_ts.date(), "hour": self.entry_ts.hour, "weekday": self.entry_ts.strftime("%a"),
             "directional_hit": bool(self.exit_reason == "TARGET1"), "pa_score": self.pa_score, "coincident": self.coincident,
+            "levels_near": self.levels_near,
         }
 
 
@@ -165,7 +168,8 @@ def _simulate(bars: pd.DataFrame, cfg: BacktestConfig, sessions: list[date], res
                 key = strat.id if research_mode else "_"
                 open_trades[key] = Trade(strat.id, cand.direction, boundary.to_pydatetime(), ts_arr.iloc[nxt].to_pydatetime(), fill, cand.stop,
                                          cand.target1, cand.target2, regime=ctx.regime.code, trigger=cand.trigger_event, pa_score=cand.pa_score,
-                                         coincident=",".join(sc[0].id for sc in cands if sc[0].id != strat.id))
+                                         coincident=",".join(sc[0].id for sc in cands if sc[0].id != strat.id),
+                                         levels_near=levels_near(ctx.levels, fill, cfg.near_points))
         if open_trades:
             close_all(int(idxs[-1]), "SESSION_END")
         if log_every and (s_i + 1) % log_every == 0:
@@ -174,6 +178,15 @@ def _simulate(bars: pd.DataFrame, cfg: BacktestConfig, sessions: list[date], res
         if progress:
             progress(s_i + 1, len(sessions), len(trades))
     return [t.to_row(cfg) for t in trades], n_cand
+
+
+def levels_near(levels, price: float, points: float) -> str:
+    """Comma-separated level kinds within `points` of `price`; a MERGED level contributes its member kinds."""
+    kinds: set[str] = set()
+    for lv in levels:
+        if abs(lv.price - price) <= points:
+            kinds.update(lv.tags if lv.kind == "MERGED" else [lv.kind])
+    return ",".join(sorted(kinds))
 
 
 def _worker(args: tuple) -> tuple[list[dict], int]:

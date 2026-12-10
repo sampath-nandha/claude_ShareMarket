@@ -535,6 +535,39 @@ def research_sweep(timeframes: str = typer.Option("3minute,5minute,15minute", he
     typer.echo("report: " + ", ".join(r["paths"]))
 
 
+@research_app.command("confluence")
+def research_confluence(timeframes: str = typer.Option("5minute,15minute", help="Setup timeframes, comma-separated"),
+                        near: float = typer.Option(10.0, help="A level counts as 'near' within this many index points of the entry"),
+                        workers: int = typer.Option(0, help="Parallel processes (0 = CPU count - 1, max 8)")) -> None:
+    """With the option OI walls mandatory: which other levels near the entry confirm a trade best.
+
+    Runs only on the sessions that have option-chain OI (since capture started). Writes reports/confluence_*.md."""
+    from mmm.backtest.engine import default_workers
+    from mmm.research import confluence
+    from mmm.research.sweep import _f
+
+    def _progress(done: int, total: int, trades: int) -> None:
+        typer.echo(f"  sessions ~{done}/{total} · trades {trades}")
+
+    r = confluence.run(timeframes=tuple(x.strip() for x in timeframes.split(",") if x.strip()), near_points=near,
+                       workers=workers or default_workers(), progress=_progress, echo=typer.echo)
+    typer.echo(f"\nSessions with OI data: {r['sessions'][0]}..{r['sessions'][1]} ({r['sessions'][2]}); near = within {near:g} points")
+    for tf, block in r["timeframes"].items():
+        typer.echo(f"\n{tf.upper()}  {'levels near entry':34s} {'n':>5s} {'win':>6s} {'Rs/tr':>7s} {'PF':>5s} {'1st half':>9s} {'2nd half':>9s}  verdict")
+        for x in block["rows"]:
+            if x["n"] == 0:
+                continue
+            typer.echo(f"  {'':8s}{x['label']:34s} {x['n']:>5d} {_f(x['win_rate'], 'pct'):>6s} {_f(x['expectancy'], 'rs'):>7s} "
+                       f"{_f(x['pf'], 'x'):>5s} {_f(x['h1'], 'rs'):>9s} {_f(x['h2'], 'rs'):>9s}  {x['verdict']}")
+        if block["by_strategy"]:
+            typer.echo("  by strategy, OI wall on the trade's side: " + ", ".join(
+                f"{x['label']} n={x['n']} Rs{_f(x['expectancy'], 'rs')}" for x in block["by_strategy"]))
+    typer.echo("\nLIMITS")
+    for n in r["notes"]:
+        typer.echo(f"  {n}")
+    typer.echo(f"\nRECOMMENDATION: {r['recommendation']}\nreport: " + ", ".join(r["paths"]))
+
+
 @research_app.command("features")
 def research_features(train_days: int = 120, holdout_days: int = 60,
                       days: int = typer.Option(0, help="Only use the last N calendar days of history (0 = all)"),
