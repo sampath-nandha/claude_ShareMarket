@@ -247,6 +247,7 @@ strategies:
   context_timeframe: "15minute"
   trend_timeframe: "60minute"
   entry_timeframe: "minute"
-  # core = PDH/PDL/PDC, PWH/PWL, opening range, day high/low, pivot + CPR + R1/S1, 100-pt round numbers, OI walls.
-  # full = core + algorithmic swing zones, R2/R3/S2/S3, session open, confluence clusters (the original set).
+  # core = PDH/PDL/PDC, yesterday's closing VWAP (from futures volume), PWH/PWL, opening range, day high/low,
+  #        pivot + CPR + R1/S1, OI walls.
+  # full = core + 100-pt round numbers, swing zones, R2/R3/S2/S3, session open, confluence clusters (the original set).
   level_profile: "core"

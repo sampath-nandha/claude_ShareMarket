@@ -187,6 +187,12 @@ def run(bars: pd.DataFrame | None = None, cfg: SweepConfig | None = None, worker
             aux = AuxData.from_archive(bars)
         except Exception as exc:  # noqa: BLE001 - price-action strategies still run
             log.warning("sweep_aux_unavailable", error=str(exc))
+    if aux is not None:
+        cov = aux.coverage()
+        echo(f"yesterday's VWAP available for {cov.get('vwap_days', 0)} sessions (needs futures minute history); "
+             f"option OI for {cov.get('chain_days', 0)}")
+    else:
+        echo("no futures / option-chain history: yesterday's VWAP and OI walls are absent from this run")
     dev_days, test_days = split_sessions(bars, cfg.dev_share)
     if len(dev_days) < 20 or len(test_days) < 10:
         raise RuntimeError(f"not enough sessions ({len(dev_days)} development / {len(test_days)} test)")

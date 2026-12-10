@@ -12,17 +12,17 @@ from mmm.analytics.structure import Swing
 from mmm.analytics.volatility import atr
 from mmm.timeutil import session_open
 
-# Level profiles. "core" keeps the levels intraday NIFTY option traders commonly watch: yesterday's and last week's
-# high/low/close, today's opening range and running high/low, the daily pivot with CPR and R1/S1, 100-point round
-# numbers (the heavy-OI strikes) and the option-chain OI walls. "full" adds algorithmic swing zones, R2/R3/S2/S3,
-# the session open and confluence clusters.
+# Level profiles. "core" keeps the levels intraday NIFTY option traders commonly watch: yesterday's high/low/close and
+# closing VWAP, last week's high/low, today's opening range and running high/low, the daily pivot with CPR and R1/S1,
+# and the option-chain OI walls. "full" adds 100-point round numbers, algorithmic swing zones, R2/R3/S2/S3, the
+# session open and confluence clusters.
 LEVEL_PROFILES = ("core", "full")
-CORE_KINDS = frozenset({"PDH", "PDL", "PDC", "PWH", "PWL", "ORH", "ORL", "SH", "SL",
-                        "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC", "CPR_BC", "ROUND", "OI_R", "OI_S"})
+CORE_KINDS = frozenset({"PDH", "PDL", "PDC", "PDVWAP", "PWH", "PWL", "ORH", "ORL", "SH", "SL",
+                        "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC", "CPR_BC", "OI_R", "OI_S"})
 FULL_TARGET_KINDS = ("PDH", "PDL", "PWH", "PWL", "ZONE_R", "ZONE_S", "SH", "SL", "ORH", "ORL", "ROUND", "CONF_R", "CONF_S",
                      "OI_R", "OI_S")
-CORE_TARGET_KINDS = ("PDH", "PDL", "PDC", "PWH", "PWL", "SH", "SL", "ORH", "ORL", "PIV_P", "PIV_R1", "PIV_S1", "CPR_TC",
-                     "CPR_BC", "ROUND", "OI_R", "OI_S")
+CORE_TARGET_KINDS = ("PDH", "PDL", "PDC", "PDVWAP", "PWH", "PWL", "SH", "SL", "ORH", "ORL", "PIV_P", "PIV_R1", "PIV_S1",
+                     "CPR_TC", "CPR_BC", "OI_R", "OI_S")
 
 
 @dataclass
@@ -65,6 +65,32 @@ def reference_levels(daily: pd.DataFrame, intraday_today: pd.DataFrame, today: d
             out.append(Level(float(orng["high"].max()), "ORH", f"OR{or_minutes}", 60))
             out.append(Level(float(orng["low"].min()), "ORL", f"OR{or_minutes}", 60))
     return out
+
+
+def daily_vwap_table(fut: pd.DataFrame, spot: pd.DataFrame) -> pd.DataFrame:
+    """Each session's closing VWAP from front-month futures minutes, in index points.
+
+    The NIFTY index has no volume, so VWAP comes from the futures: sum(typical price x volume) / sum(volume) over
+    the whole session. It is shifted into index terms by that session's closing futures premium (last futures
+    close - last index close), so it can be drawn and traded on the index chart.
+    Columns: session, vwap_fut, premium_close, vwap (index points). Sessions without futures volume are absent.
+    """
+    cols = ["session", "vwap_fut", "premium_close", "vwap"]
+    if fut is None or spot is None or fut.empty or spot.empty or "volume" not in fut.columns:
+        return pd.DataFrame(columns=cols)
+    f = fut[["ts", "high", "low", "close", "volume"]].copy()
+    f["session"] = f["ts"].dt.date
+    f["pv"] = (f["high"] + f["low"] + f["close"]) / 3 * f["volume"]
+    g = f.groupby("session").agg(pv=("pv", "sum"), vol=("volume", "sum"), fut_close=("close", "last"))
+    g = g[g["vol"] > 0]
+    s = spot.assign(session=spot["ts"].dt.date).groupby("session")["close"].last().rename("idx_close")
+    out = g.join(s, how="inner")
+    if out.empty:
+        return pd.DataFrame(columns=cols)
+    out["vwap_fut"] = out["pv"] / out["vol"]
+    out["premium_close"] = out["fut_close"] - out["idx_close"]
+    out["vwap"] = out["vwap_fut"] - out["premium_close"]
+    return out.reset_index()[cols]
 
 
 def round_levels(price: float, step: int = 100, n_each_side: int = 3, major_step: int = 500) -> list[Level]:

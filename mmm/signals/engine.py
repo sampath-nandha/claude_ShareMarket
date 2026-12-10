@@ -166,7 +166,6 @@ def build_context(minute_bars: pd.DataFrame | None, as_of: datetime, setup_tf: s
     profile = level_profile or cfg.level_profile
     levels: list[Level] = reference_levels(daily, intraday_today, today)
     if profile == "core":
-        levels += round_levels(float(setup["close"].iloc[-1]))
         levels += pivot_levels(daily)
         levels = [lv for lv in levels if lv.kind in CORE_KINDS]
         clusters: list = []

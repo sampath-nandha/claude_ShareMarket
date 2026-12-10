@@ -7,7 +7,7 @@ are simply absent and strategies that need them stay silent - nothing is guessed
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -28,7 +28,7 @@ def _ns(ts: Any) -> np.datetime64:
 
 
 class AuxData:
-    def __init__(self, basis: pd.DataFrame | None = None, chain: Any = None):
+    def __init__(self, basis: pd.DataFrame | None = None, chain: Any = None, vwap: pd.DataFrame | None = None):
         self.basis = basis.sort_values("ts").reset_index(drop=True) if basis is not None and not basis.empty else None
         if self.basis is not None:
             self._b_ts = self.basis["ts"].dt.tz_convert(None).to_numpy()
@@ -36,18 +36,23 @@ class AuxData:
         else:
             self._b_ts, self._b_days = np.array([], dtype="datetime64[ns]"), set()
         self.chain = chain
+        # session -> previous-session closing VWAP in index points (futures volume; see levels.daily_vwap_table)
+        self.vwap = vwap if vwap is not None and not vwap.empty else None
+        self._vwap = dict(zip(self.vwap["session"], self.vwap["vwap"], strict=False)) if self.vwap is not None else {}
 
     # --- construction -------------------------------------------------------------------------------
     @classmethod
     def from_archive(cls, index_minutes: pd.DataFrame, start: date | None = None, end: date | None = None,
                      with_chain: bool = True) -> AuxData | None:
+        from mmm.analytics.levels import daily_vwap_table
         from mmm.data.futures_series import continuous_futures
 
-        basis = None
+        basis = vwap = None
         try:
             fut = continuous_futures(start=start, end=end)
             if not fut.empty and index_minutes is not None and not index_minutes.empty:
                 basis = basis_frame(index_minutes, fut)
+                vwap = daily_vwap_table(fut, index_minutes)
         except Exception as exc:  # noqa: BLE001 - missing futures history disables basis features only
             log.warning("aux_basis_unavailable", error=str(exc))
         chain = None
@@ -62,7 +67,7 @@ class AuxData:
                 log.warning("aux_chain_unavailable", error=str(exc))
         if basis is None and chain is None:
             return None
-        return cls(basis, chain)
+        return cls(basis, chain, vwap)
 
     def slice(self, lo: date, hi: date) -> AuxData:
         """Subset for one worker process (keeps pickles small)."""
@@ -71,10 +76,13 @@ class AuxData:
             d = self.basis["ts"].dt.date
             b = self.basis[(d >= lo) & (d <= hi)]
         c = self.chain.slice(lo, hi) if self.chain is not None else None
-        return AuxData(b, c)
+        v = None
+        if self.vwap is not None:
+            v = self.vwap[(self.vwap["session"] >= lo - timedelta(days=10)) & (self.vwap["session"] <= hi)]
+        return AuxData(b, c, v)
 
     def coverage(self) -> dict[str, Any]:
-        return {"basis_days": len(self._b_days), "basis_first": str(min(self._b_days)) if self._b_days else None,
+        return {"vwap_days": len(self._vwap), "basis_days": len(self._b_days), "basis_first": str(min(self._b_days)) if self._b_days else None,
                 "basis_last": str(max(self._b_days)) if self._b_days else None,
                 "chain_days": self.chain.n_days if self.chain is not None else 0}
 
@@ -105,6 +113,13 @@ class AuxData:
             add("basis", _basis)
         else:
             ctx.extras["basis"] = _basis()
+        if self._vwap and ctx.daily is not None and not ctx.daily.empty:
+            prev = ctx.daily["ts"].iloc[-1].date()          # the last completed session before as_of
+            v = self._vwap.get(prev)
+            if v is not None:
+                from mmm.analytics.levels import Level
+
+                ctx.levels.append(Level(float(v), "PDVWAP", "day", 65))
         if self.chain is not None and as_of.date() in self.chain.days:
             st = self.chain.state(as_of, ctx.close)
             if st is not None:
